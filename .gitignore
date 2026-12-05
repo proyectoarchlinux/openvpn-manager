@@ -1,0 +1,32 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+
+# Node / frontend build
+node_modules/
+dist/
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local development data
+backend/data/
+lab/openvpn/.env
+lab/openvpn/exports/*.ovpn
+# Estado local y credenciales VPN generadas
+/backend/data/
+/lab/openvpn/exports/
+/lab/openvpn/pki/
+*.ovpn
+*.sqlite3

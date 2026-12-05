@@ -1,0 +1,20 @@
+[Unit]
+Description=OpenVPN Manager API
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=daniel
+Group=daniel
+WorkingDirectory=/home/daniel/projects/openvpn-manager/backend
+Environment=PYTHONUNBUFFERED=1
+Environment=OPENVPN_COOKIE_SECURE=true
+ExecStart=/home/daniel/projects/openvpn-manager/backend/.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips=127.0.0.1
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=30
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
