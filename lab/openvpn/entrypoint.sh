@@ -2,9 +2,49 @@
 set -eu
 umask 077
 
+set -- $(python3 - <<'PY'
+import ipaddress
+import os
+import re
+from pathlib import Path
+
+port = os.environ.get("OPENVPN_LAB_PORT", "1195")
+protocol = os.environ.get("OPENVPN_LAB_PROTOCOL", "udp").lower()
+network_value = os.environ.get("OPENVPN_LAB_NETWORK", "$VPN_NETWORK_CIDR")
+if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+    raise SystemExit("Puerto de OpenVPN inválido.")
+if protocol not in {"udp", "tcp"}:
+    raise SystemExit("Protocolo de OpenVPN inválido.")
+try:
+    network = ipaddress.ip_network(network_value, strict=False)
+except ValueError as error:
+    raise SystemExit("Red VPN inválida.") from error
+private = tuple(ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+if network.version != 4 or not 16 <= network.prefixlen <= 29 or not any(network.subnet_of(value) for value in private):
+    raise SystemExit("La red VPN debe ser IPv4 privada entre /16 y /29.")
+template_path = Path("/etc/openvpn/server.conf.template")
+config_path = Path("/exports/server.conf")
+config = template_path.read_text(encoding="utf-8")
+for marker, replacement in {
+    "@OPENVPN_LAB_PORT@": port,
+    "@OPENVPN_LAB_PROTOCOL@": protocol,
+    "@VPN_NETWORK_ADDRESS@": str(network.network_address),
+    "@VPN_NETWORK_NETMASK@": str(network.netmask),
+}.items():
+    config = config.replace(marker, replacement)
+config_path.write_text(config, encoding="utf-8")
+config_path.chmod(0o644)
+print(network.with_prefixlen, network.network_address, network.netmask)
+PY
+)
+VPN_NETWORK_CIDR=$1
+VPN_NETWORK_ADDRESS=$2
+VPN_NETWORK_NETMASK=$3
+export OPENVPN_LAB_PORT OPENVPN_LAB_PROTOCOL OPENVPN_LAB_NETWORK
+
 pki=/var/lib/openvpn/pki
 mkdir -p "$pki" "$pki/client-auth" /exports /tmp
-policy_file="$pki/manager-policy.conf"
+policy_file=/var/lib/openvpn/manager-policy.conf
 if [ ! -e "$policy_file" ]; then
     printf '%s\n' '# Política inicial del laboratorio.' > "$policy_file"
 fi
@@ -55,6 +95,6 @@ done
 
 iptables -C FORWARD -i tun0 -o eth0 -j ACCEPT 2>/dev/null || iptables -A FORWARD -i tun0 -o eth0 -j ACCEPT
 iptables -C FORWARD -i eth0 -o tun0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT 2>/dev/null || iptables -A FORWARD -i eth0 -o tun0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
-iptables -t nat -C POSTROUTING -s 10.77.0.0/24 -o eth0 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s 10.77.0.0/24 -o eth0 -j MASQUERADE
+iptables -t nat -C POSTROUTING -s $VPN_NETWORK_CIDR -o eth0 -j MASQUERADE 2>/dev/null || iptables -t nat -A POSTROUTING -s $VPN_NETWORK_CIDR -o eth0 -j MASQUERADE
 
-exec openvpn --config /etc/openvpn/server.conf
+exec openvpn --config /exports/server.conf

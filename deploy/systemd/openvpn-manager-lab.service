@@ -1,0 +1,19 @@
+[Unit]
+Description=OpenVPN Manager lab startup
+Requires=docker.service
+Wants=network-online.target
+After=network-online.target docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory=/var/lib/openvpn-manager/lab
+EnvironmentFile=/etc/openvpn-manager/lab.env
+ExecStartPre=/usr/local/libexec/openvpn-manager-lab-wait-address
+ExecStart=/usr/bin/docker compose --project-name openvpn --project-directory /var/lib/openvpn-manager/lab --env-file /etc/openvpn-manager/lab.env --profile lab -f /etc/openvpn-manager/lab-compose.yaml up -d --wait --wait-timeout 120
+ExecStop=/usr/bin/docker compose --project-name openvpn --project-directory /var/lib/openvpn-manager/lab --env-file /etc/openvpn-manager/lab.env --profile lab -f /etc/openvpn-manager/lab-compose.yaml stop
+TimeoutStartSec=180
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

@@ -11,7 +11,7 @@ RUN install -d -m 0750 /etc/openvpn /var/lib/openvpn /exports \
     && chgrp nogroup /etc/openvpn \
     && chmod 0710 /etc/openvpn
 
-COPY server.conf /etc/openvpn/server.conf
+COPY server.conf /etc/openvpn/server.conf.template
 COPY entrypoint.sh /usr/local/sbin/openvpn-lab-entrypoint
 COPY create-client.sh /usr/local/sbin/openvpn-lab-client-create
 COPY revoke-client.sh /usr/local/sbin/openvpn-lab-client-revoke

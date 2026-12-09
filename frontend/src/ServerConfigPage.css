@@ -1,5 +1,7 @@
 .config-page { max-width: 1280px; }
 .config-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(250px, .65fr); align-items: start; gap: 14px; }
+.config-layout.is-initial-setup { grid-template-columns: minmax(0, 1fr); }
+.config-layout.is-initial-setup .config-summary { display: none; }
 .config-form { display: grid; gap: 14px; }
 .config-panel { min-height: 0; padding: 21px; }
 .config-panel h2, .config-summary h2 { margin-top: 7px; color: #e6ecf2; font-size: 15px; font-weight: 600; }
@@ -88,3 +90,70 @@
 .config-feedback.error { border-left: 3px solid #ef7c7c; }
 .config-status.is-applied { color: #9bd9bf; font-weight: 600; }
 .config-summary .scope-list { margin-top: 22px; }
+
+
+.config-runtime-warning {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px 14px;
+  color: #efd39a;
+  background: rgba(76, 53, 24, 0.22);
+  border: 1px solid rgba(220, 166, 83, 0.34);
+  border-left: 3px solid #dca653;
+  border-radius: 9px;
+  font-size: 10px;
+  line-height: 1.55;
+}
+.config-runtime-warning strong { color: #f2c878; font-size: 11px; }
+.config-runtime-warning p { margin: 0; }
+.config-runtime-warning ul { margin: 0; padding-left: 18px; }
+.config-runtime-warning li + li { margin-top: 3px; }
+
+
+.page-content.config-page-embedded {
+  width: min(100%, 1320px);
+  max-width: none;
+  margin: 0 auto;
+  padding: 4px 32px 32px;
+}
+
+.config-embedded-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  margin: 0 0 20px;
+}
+
+.config-embedded-heading h2 {
+  margin: 10px 0 6px;
+  color: #f1f5f9;
+  font-size: 24px;
+  letter-spacing: -.03em;
+}
+
+.config-embedded-heading p {
+  margin: 0;
+  color: #9eafbf;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+@media (max-width: 900px) {
+  .page-content.config-page-embedded { padding-right: 24px; padding-left: 24px; }
+}
+
+@media (max-width: 560px) {
+  .page-content.config-page-embedded { padding: 4px 16px 24px; }
+  .config-embedded-heading { flex-direction: column; gap: 10px; }
+}
+
+.config-field select {
+  appearance: none;
+  padding-right: 2.7rem;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m3 6 5 5 5-5' stroke='%23a9bcc7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.9rem center;
+  background-size: 0.75rem 0.75rem;
+}

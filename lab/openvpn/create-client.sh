@@ -14,6 +14,35 @@ if [ "$(printf '%s' "$name" | wc -c)" -gt 48 ]; then
     exit 2
 fi
 
+if [ -z "$OPENVPN_LAB_REMOTE_HOST" ]; then
+    echo "Falta OPENVPN_LAB_REMOTE_HOST en el entorno del laboratorio." >&2
+    exit 4
+fi
+case "$OPENVPN_LAB_REMOTE_HOST" in
+    *[!A-Za-z0-9.-]*)
+        echo "OPENVPN_LAB_REMOTE_HOST debe ser un nombre DNS o IPv4." >&2
+        exit 4
+        ;;
+esac
+case "${OPENVPN_LAB_PROTOCOL:-}" in
+    udp) profile_protocol=udp ;;
+    tcp) profile_protocol=tcp-client ;;
+    *)
+        echo "OPENVPN_LAB_PROTOCOL debe ser udp o tcp." >&2
+        exit 4
+        ;;
+esac
+case "${OPENVPN_LAB_PORT:-}" in
+    ''|*[!0-9]*)
+        echo "OPENVPN_LAB_PORT debe ser un puerto numérico." >&2
+        exit 4
+        ;;
+esac
+if [ "$OPENVPN_LAB_PORT" -lt 1 ] || [ "$OPENVPN_LAB_PORT" -gt 65535 ]; then
+    echo "OPENVPN_LAB_PORT debe estar entre 1 y 65535." >&2
+    exit 4
+fi
+
 pki=/var/lib/openvpn/pki
 EASYRSA_BIN=$(command -v easyrsa || true)
 if [ -z "$EASYRSA_BIN" ]; then
@@ -30,24 +59,13 @@ if grep -F "/CN=$name" "$pki/index.txt" | grep -q '^R'; then
     echo "El certificado de $name está revocado." >&2
     exit 3
 fi
-if [ -z "$OPENVPN_LAB_REMOTE_HOST" ]; then
-    echo "Falta OPENVPN_LAB_REMOTE_HOST en el entorno del laboratorio." >&2
-    exit 4
-fi
-case "$OPENVPN_LAB_REMOTE_HOST" in
-    *[!A-Za-z0-9.-]*)
-        echo "OPENVPN_LAB_REMOTE_HOST debe ser un nombre DNS o IPv4." >&2
-        exit 4
-        ;;
-esac
-
 profile=/exports/$name.ovpn
 {
     cat <<EOF
 client
 dev tun
-proto udp
-remote $OPENVPN_LAB_REMOTE_HOST 1195
+proto $profile_protocol
+remote $OPENVPN_LAB_REMOTE_HOST $OPENVPN_LAB_PORT
 resolv-retry infinite
 nobind
 persist-key

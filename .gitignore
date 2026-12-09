@@ -30,3 +30,20 @@ lab/openvpn/exports/*.ovpn
 /lab/openvpn/pki/
 *.ovpn
 *.sqlite3
+
+
+# VPN key material and generated connection profiles
+*.key
+*.pem
+*.p12
+*.pfx
+*.crt
+*.cer
+*.der
+*.ovpn
+*.sqlite
+*.sqlite3
+*.db
+
+# Accidental local SSH scratch filename
+/sh -o ConnectTimeout=8 administrador@192.168.1.90

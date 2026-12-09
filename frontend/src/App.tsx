@@ -4,10 +4,12 @@ import './App.css';
 import ServerConfigPage from './ServerConfigPage';
 import AdminUsersPage from './AdminUsersPage';
 import AuditPage from './AuditPage';
+import ServerRuntimePage from './ServerRuntimePage';
+import PortalSettingsPage from './PortalSettingsPage';
 import LoginPage, { type PortalSession } from './LoginPage';
 
 type ApiState = 'checking' | 'online' | 'offline';
-type Page = 'overview' | 'clients' | 'settings' | 'users' | 'audit';
+type Page = 'overview' | 'clients' | 'server' | 'users' | 'audit' | 'settings';
 type ClientLoadState = 'idle' | 'loading' | 'ready' | 'error';
 type ClientRecord = {
   id: string;
@@ -64,16 +66,47 @@ function formatDate(value: string): string {
 
 function pageFromHash(): Page {
   if (window.location.hash === '#clients') return 'clients';
+  if (window.location.hash === '#server') return 'server';
   if (window.location.hash === '#settings') return 'settings';
   if (window.location.hash === '#users') return 'users';
   if (window.location.hash === '#audit') return 'audit';
   return 'overview';
 }
 
+async function initialDestination(session: PortalSession): Promise<'ready' | 'onboarding_vpn' | 'onboarding_https'> {
+  if (session.user.role !== 'admin') return 'ready';
+  try {
+    const response = await fetch('/api/auth/setup/status', { headers: { Accept: 'application/json' }, cache: 'no-store' });
+    if (!response.ok) return 'ready';
+    const state = (await response.json()) as { required?: boolean; vpn_configured?: boolean };
+    if (!state.required) return 'ready';
+    return state.vpn_configured ? 'onboarding_https' : 'onboarding_vpn';
+  } catch { return 'ready'; }
+}
+
+function FirstRunSteps({ currentStep }: { currentStep: 2 | 3 }) {
+  const steps = [{ number: 1, title: 'Administrador' }, { number: 2, title: 'Servidor VPN' }, { number: 3, title: 'Acceso HTTPS' }] as const;
+  return (
+    <header className="first-run-header">
+      <div className="eyebrow"><span className="eyebrow-line" />ASISTENTE DE INICIO</div>
+      <h1>Configuración inicial</h1>
+      <p>{currentStep === 2
+        ? 'La cuenta de administrador ya está creada. Ahora define los datos de conexión y la política del servidor OpenVPN.'
+        : 'El servidor VPN ya está configurado. Revisa el acceso HTTPS y, si ya tienes el certificado definitivo, puedes cargarlo ahora.'}</p>
+      <ol className="first-run-steps">
+        {steps.map((step) => {
+          const state = step.number < currentStep ? 'is-complete' : step.number === currentStep ? 'is-current' : '';
+          return <li className={state} key={step.number}><span>{step.number < currentStep ? '✓' : step.number}</span><strong>{step.title}</strong></li>;
+        })}
+      </ol>
+    </header>
+  );
+}
+
 function App() {
   const [apiState, setApiState] = useState<ApiState>('checking');
   const [page, setPage] = useState<Page>(pageFromHash);
-  const [authStatus, setAuthStatus] = useState<'loading' | 'login' | 'setup' | 'ready'>('loading');
+  const [authStatus, setAuthStatus] = useState<'loading' | 'checking_setup' | 'login' | 'setup' | 'onboarding_vpn' | 'onboarding_https' | 'ready'>('loading');
   const [authSession, setAuthSession] = useState<PortalSession | null>(null);
   const csrfToken = authSession?.csrf_token ?? '';
   const currentUser = authSession?.user ?? { id: 0, username: '', role: 'viewer' as const };
@@ -126,7 +159,11 @@ function App() {
       if (response.status === 428) { if (active) setAuthStatus('setup'); return; }
       if (!response.ok) { if (active) setAuthStatus('login'); return; }
       const session = (await response.json()) as PortalSession;
-      if (active) { setAuthSession(session); setAuthStatus('ready'); }
+      if (!active) return;
+      setAuthSession(session);
+      setAuthStatus('checking_setup');
+      const destination = await initialDestination(session);
+      if (active) setAuthStatus(destination);
     }).catch(() => { if (active) setAuthStatus('login'); });
     return () => { active = false; };
   }, []);
@@ -323,7 +360,7 @@ function App() {
       setClientNotice(
         usePasswordAuth
           ? 'Cliente creado. OpenVPN solicitará el usuario y la contraseña al conectar; el perfil no contiene la contraseña.'
-          : 'Cliente de laboratorio creado. Descarga el perfil desde su ficha y guárdalo de forma segura.',
+          : 'Cliente creado. Descarga el perfil desde su ficha y guárdalo de forma segura.',
       );
     } catch (error: unknown) {
       setClientError(error instanceof Error ? error.message : 'No se pudo guardar el registro.');
@@ -353,7 +390,7 @@ function App() {
 
   async function handleDeleteClient(client: ClientRecord) {
     const confirmed = window.confirm(
-      '¿Eliminar el registro de desarrollo de "' +
+      '¿Eliminar el registro del cliente "' +
         client.name +
         '"? Se conservará su historial de auditoría. Se revocará el certificado, se retirará el perfil descargable y se desconectará la sesión activa si la hubiera.',
     );
@@ -474,15 +511,30 @@ function App() {
     offline: 'API sin respuesta',
   }[apiState];
   const needsPasswordAuth = passwordAuthEnabled || serverRequiresClientPassword;
-  const pageTitle = page === 'clients' ? 'Clientes' : page === 'settings' ? 'Configuración' : page === 'users' ? 'Usuarios' : page === 'audit' ? 'Auditoría' : 'Resumen';
+  const pageTitle = page === 'clients' ? 'Clientes' : page === 'server' ? 'Servidor VPN' : page === 'users' ? 'Usuarios' : page === 'audit' ? 'Auditoría' : page === 'settings' ? 'Configuración' : 'Resumen';
 
   async function logout() {
     await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } });
     setAuthSession(null); setAuthStatus('login');
   }
 
-  if (authStatus === 'loading') return <main className="auth-loading">Comprobando acceso seguro…</main>;
-  if (authStatus !== 'ready' || !authSession) return <LoginPage setupRequired={authStatus === 'setup'} onLogin={(session) => { setAuthSession(session); setAuthStatus('ready'); }} />;
+  if (authStatus === 'loading' || authStatus === 'checking_setup') return <main className="auth-loading">Comprobando acceso seguro…</main>;
+  if (authStatus === 'login' || authStatus === 'setup') return <LoginPage setupRequired={authStatus === 'setup'} onLogin={(session) => {
+    setAuthSession(session); setAuthStatus('checking_setup'); void initialDestination(session).then(setAuthStatus);
+  }} />;
+  if (authStatus === 'onboarding_vpn' && authSession) return (
+    <main className="first-run-screen"><div className="first-run-shell">
+      <FirstRunSteps currentStep={2} />
+      <ServerConfigPage csrfToken={csrfToken} canEdit={currentUser.role === 'admin'} embedded setupMode onSetupComplete={() => setAuthStatus('onboarding_https')} />
+    </div></main>
+  );
+  if (authStatus === 'onboarding_https' && authSession) return (
+    <main className="first-run-screen"><div className="first-run-shell">
+      <FirstRunSteps currentStep={3} />
+      <PortalSettingsPage csrfToken={csrfToken} setupMode onSetupComplete={() => setAuthStatus('ready')} />
+    </div></main>
+  );
+  if (authStatus !== 'ready' || !authSession) return <main className="auth-loading">No se pudo completar el acceso inicial. Recarga la página.</main>;
 
   return (
     <div className="app-shell">
@@ -501,20 +553,19 @@ function App() {
           <a className={page === 'overview' ? 'nav-link active' : 'nav-link'} href="#overview" aria-current={page === 'overview' ? 'page' : undefined}>
             <span className="nav-icon" aria-hidden="true">◫</span><span>Resumen</span>
           </a>
-          <a className="nav-link disabled" href="#server" aria-disabled="true">
-            <span className="nav-icon" aria-hidden="true">◇</span><span>Servidor VPN</span><small>Pronto</small>
+          <a className={page === 'server' ? 'nav-link active' : 'nav-link'} href="#server" aria-current={page === 'server' ? 'page' : undefined}>
+            <span className="nav-icon" aria-hidden="true">◇</span><span>Servidor VPN</span>
           </a>
           <a className={page === 'clients' ? 'nav-link active' : 'nav-link'} href="#clients" aria-current={page === 'clients' ? 'page' : undefined}>
             <span className="nav-icon" aria-hidden="true">◎</span><span>Clientes</span>
           </a>
-          <a className={page === 'settings' ? 'nav-link active' : 'nav-link'} href="#settings" aria-current={page === 'settings' ? 'page' : undefined}>
-              <span className="nav-icon" aria-hidden="true">⚙</span><span>Configuración</span>
-            </a>
-          {currentUser.role === 'admin' && <a className={page === 'audit' ? 'nav-link active' : 'nav-link'} href="#audit" aria-current={page === 'audit' ? 'page' : undefined}><span className="nav-icon" aria-hidden="true">◷</span><span>Auditoría</span></a>}
+
+          {currentUser.role === 'admin' && <a className={page === 'settings' ? 'nav-link active' : 'nav-link'} href="#settings" aria-current={page === 'settings' ? 'page' : undefined}><span className="nav-icon" aria-hidden="true">⚙</span><span>Configuración</span></a>}
+                {currentUser.role === 'admin' && <a className={page === 'audit' ? 'nav-link active' : 'nav-link'} href="#audit" aria-current={page === 'audit' ? 'page' : undefined}><span className="nav-icon" aria-hidden="true">◷</span><span>Auditoría</span></a>}
           {currentUser.role === 'admin' && <a className={page === 'users' ? 'nav-link active' : 'nav-link'} href="#users" aria-current={page === 'users' ? 'page' : undefined}><span className="nav-icon" aria-hidden="true">♙</span><span>Usuarios</span></a>}
         </nav>
         <div className="sidebar-bottom">
-          <div className="sidebar-note"><span className="note-dot" />Entorno de desarrollo</div>
+          <div className="sidebar-note"><span className="note-dot" />Sistema</div>
           <div className="user-card">
             <div className="user-avatar">{currentUser.username.slice(0, 1).toUpperCase()}</div>
             <div className="user-copy"><strong>{currentUser.username}</strong><span>{currentUser.role === 'admin' ? 'Administrador' : currentUser.role === 'operator' ? 'Operador' : 'Solo lectura'}</span></div>
@@ -537,18 +588,18 @@ function App() {
               <div>
                 <div className="eyebrow"><span className="eyebrow-line" />GESTIÓN DE CLIENTES</div>
                 <h1>Clientes</h1>
-                <p>Registra nombres de prueba para preparar la gestión de acceso.</p>
+                <p>Gestiona altas, perfiles y revocaciones de acceso VPN.</p>
               </div>
-              <span className="environment-pill"><span />DESARROLLO</span>
+              <span className="environment-pill"><span />SERVICIO ACTIVO</span>
             </section>
 
             <section className="client-page">
               <article className="panel clients-panel">
                 <div className="panel-heading">
-                  <div><span className="panel-kicker">REGISTRO DE DESARROLLO</span><h2>Añadir cliente de prueba</h2></div>
-                  <span className="development-badge">Solo desarrollo</span>
+                  <div><span className="panel-kicker">GESTIÓN DE CLIENTES</span><h2>Crear cliente VPN</h2></div>
+                  <span className="development-badge">PERFIL VPN</span>
                 </div>
-                <p className="client-intro">Al crear el cliente se emiten un certificado y un perfil para el laboratorio aislado UDP 1195.</p>
+                <p className="client-intro">Al crear el cliente, el portal emite un certificado y un perfil con la configuración activa del servidor.</p>
                 <form className="client-form" onSubmit={handleCreateClient}>
                   <div className="client-field">
                     <label htmlFor="client-name">Nombre del cliente</label>
@@ -615,7 +666,7 @@ function App() {
                     </div>
                   </div>
                 )}
-                <p className="client-form-help">Máximo 64 caracteres. Emite certificado y perfil UDP 1195 para el laboratorio de pruebas. La contraseña debe tener entre 12 y 128 caracteres.</p>
+                <p className="client-form-help">Máximo 64 caracteres. Se generarán un certificado y un perfil con la configuración activa del servidor. La contraseña debe tener entre 12 y 128 caracteres.</p>
                 {clientError && clientLoadState !== 'error' && <p className="client-feedback error" role="alert">{clientError}</p>}
                 {clientNotice && <p className="client-feedback success" role="status">{clientNotice}</p>}
 
@@ -682,7 +733,7 @@ function App() {
               {clientDeletionEvents.slice(0, visibleDeletionCount).map((event) => (
                 <li key={event.id}>
                   <strong>{event.event_type === 'client.profile_revoked' ? 'Certificado revocado' : 'Cliente eliminado'}</strong>
-                  <span>{event.client_name ?? 'Registro de desarrollo'}</span>
+                  <span>{event.client_name ?? 'Registro del sistema'}</span>
                   <span>{formatDate(event.created_at)} · {event.actor}</span>
                 </li>
               ))}
@@ -712,17 +763,17 @@ function App() {
 
               <aside className="panel client-scope-panel">
                 <div className="panel-heading">
-                  <div><span className="panel-kicker">ALCANCE ACTUAL</span><h2>Datos de prueba</h2></div>
+                  <div><span className="panel-kicker">INFORMACIÓN DEL SERVICIO</span><h2>Protección y persistencia</h2></div>
                   <span className="metric-icon violet">i</span>
                 </div>
-                <p className="scope-copy">Esta pantalla utiliza un archivo SQLite local para guardar los registros de desarrollo.</p>
+                <p className="scope-copy">Los datos de clientes y auditoría se conservan en el almacenamiento del servidor.</p>
                 <ul className="scope-list">
-                  <li><span />Los datos se guardan en SQLite local.</li>
-                  <li><span />Permanecen guardados al reiniciar la API.</li>
-                  <li><span />Se emiten certificados y perfiles solo en el laboratorio.</li>
-                  <li><span />El laboratorio aislado escucha UDP en el puerto 1195.</li>
+                  <li><span />Los datos se conservan de forma persistente en el servidor.</li>
+                  <li><span />Permanecen disponibles tras reiniciar el servicio.</li>
+                  <li><span />Los certificados y perfiles se emiten con la configuración activa.</li>
+                  <li><span />El servicio VPN utiliza el protocolo y el puerto configurados.</li>
                 </ul>
-                <div className="scope-note"><span className="note-dot" />Entorno aislado de desarrollo</div>
+                <div className="scope-note"><span className="note-dot" />Servicio OpenVPN conectado</div>
             <section className="client-detail-card" aria-live="polite">
               <span className="client-detail-kicker">CLIENTE SELECCIONADO</span>
               <h3>Detalle del registro</h3>
@@ -733,8 +784,8 @@ function App() {
                 <>
                   <dl className="client-detail-meta">
                     <div><dt>Nombre</dt><dd>{clientDetail.name}</dd></div>
-                    <div><dt>Estado</dt><dd>{clientProfilePreview?.certificate_status === 'active' ? 'Perfil de prueba activo' : clientProfilePreview?.certificate_status === 'revoked' ? 'Certificado revocado' : 'Sin certificado activo'}</dd></div>
-                    <div><dt>Tipo</dt><dd>Desarrollo</dd></div>
+                    <div><dt>Estado</dt><dd>{clientProfilePreview?.certificate_status === 'active' ? 'Perfil VPN activo' : clientProfilePreview?.certificate_status === 'revoked' ? 'Certificado revocado' : 'Sin certificado activo'}</dd></div>
+                    <div><dt>Tipo</dt><dd>Cliente VPN</dd></div>
                     <div><dt>Alta</dt><dd>{formatDate(clientDetail.created_at)}</dd></div>
                     <div><dt>Identificador</dt><dd>{clientDetail.id}</dd></div>
                   </dl>
@@ -758,7 +809,7 @@ function App() {
                         <input id="existing-client-vpn-username" name="vpn-username" type="text" autoComplete="username" maxLength={64} required value={credentialUsername} onChange={(event) => setCredentialUsername(event.target.value)} />
                         <label htmlFor="existing-client-vpn-password">Nueva contraseña VPN</label>
                         <input id="existing-client-vpn-password" name="vpn-password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required value={credentialPassword} onChange={(event) => setCredentialPassword(event.target.value)} />
-                        <p>Debe tener entre 12 y 128 caracteres. Se guarda como hash en el laboratorio y no se incluye en el perfil .ovpn.</p>
+                        <p>Debe tener entre 12 y 128 caracteres. Se almacena protegida y nunca se incluye en el perfil .ovpn.</p>
                         <p>Al guardar se cerrará la sesión activa si está conectada. Después, descarga y vuelve a importar el perfil actualizado.</p>
                         {credentialError && <p className="client-credentials-error" role="alert">{credentialError}</p>}
                         <button className="client-credentials-button" type="submit" disabled={isUpdatingCredentials}>
@@ -806,7 +857,7 @@ function App() {
                       {clientEvents.map((event) => (
                         <li key={event.id}>
                           <strong>{event.event_type === 'client.deleted' ? 'Cliente eliminado' : event.event_type === 'client.profile_issued' ? 'Certificado y perfil emitidos' : event.event_type === 'client.profile_revoked' ? 'Certificado revocado' : event.event_type === 'client.credentials_updated' ? 'Credenciales VPN actualizadas' : 'Cliente registrado'}</strong>{event.client_name && <span>Cliente: {event.client_name}</span>}
-                          <span>{formatDate(event.created_at)} · {event.actor === 'development' ? 'Entorno de desarrollo' : event.actor}</span>
+                          <span>{formatDate(event.created_at)} · {event.actor === 'development' ? 'Sistema' : event.actor}</span>
                         </li>
                       ))}
                     </ul>
@@ -821,7 +872,7 @@ function App() {
               {isDeletingClient ? 'Eliminando…' : 'Revocar y eliminar cliente'}
             </button>
           )}
-          <p className="client-detail-note">El perfil incluye una clave privada: descárgalo y compártelo con cuidado. Esta prueba solo usa el laboratorio en UDP 1195.</p>
+          <p className="client-detail-note">El perfil incluye una clave privada. Descárgalo y compártelo únicamente con su titular.</p>
                 </>
               )}
             </section>
@@ -830,58 +881,169 @@ function App() {
 
             <footer className="page-footer">
               <span>OpenVPN Manager <b>v0.1.0</b></span>
-              <span><i />Prototipo local · laboratorio aislado UDP 1195</span>
+              <span><i />OpenVPN Manager · Gestión segura de OpenVPN</span>
             </footer>
           </div>
         ) : (
-        page === 'users' ? (currentUser.role === 'admin' ? <AdminUsersPage csrfToken={csrfToken} currentUser={currentUser} /> : <div className="access-denied">Tu cuenta no tiene permiso para gestionar usuarios.</div>) : page === 'audit' ? (currentUser.role === 'admin' ? <AuditPage /> : <div className="access-denied">Tu cuenta no tiene permiso para consultar la auditoría.</div>) : <ServerConfigPage csrfToken={csrfToken} canEdit={currentUser.role === 'admin'} />
+        page === 'users' ? (currentUser.role === 'admin' ? <AdminUsersPage csrfToken={csrfToken} currentUser={currentUser} /> : <div className="access-denied">Tu cuenta no tiene permiso para gestionar usuarios.</div>) : page === 'audit' ? (currentUser.role === 'admin' ? <AuditPage /> : <div className="access-denied">Tu cuenta no tiene permiso para consultar la auditoría.</div>) : page === 'settings' ? (currentUser.role === 'admin' ? <PortalSettingsPage csrfToken={csrfToken} /> : <div className="access-denied">Tu cuenta no tiene permiso para configurar el acceso web.</div>)
+      : page === 'server' ? (<><ServerRuntimePage /><ServerConfigPage csrfToken={csrfToken} canEdit={currentUser.role === 'admin'} embedded /></>) : null
       )}
       </main>
     </div>
   );
 }
 
+type OverviewServerConfig = { public_host?: string; protocol?: string; port?: number; vpn_network?: string };
+type OverviewServerConfigResponse = { config?: OverviewServerConfig };
+type OverviewServerContainer = { name: string; service?: string | null; image?: string | null; state: string; health?: string | null; started_at?: string | null; ports?: string[] };
+type OverviewConnectedClient = { profile_name: string; vpn_address?: string | null; source_address?: string | null; connected_since?: string | null };
+type OverviewServerRuntime = { available?: boolean; listener_protocol?: string | null; listener_port?: number | null; vpn_network?: string | null; active_clients?: number | null; connected_clients?: OverviewConnectedClient[]; listener_reconfiguration_ready?: boolean; docker_available?: boolean; containers?: OverviewServerContainer[] };
+type OverviewSummary = { profiles: number };
+
+function containerDetails(container: OverviewServerContainer, includePorts = false): string {
+  const image = (container.image || 'Imagen desconocida')
+    .replace('openvpn-openvpn-lab-control', 'openvpn-manager-control')
+    .replace('openvpn-openvpn-lab', 'openvpn-manager-openvpn');
+  const ports = includePorts && container.ports?.length
+    ? String.fromCharCode(183) + ' Puertos: ' + container.ports.join(', ')
+    : '';
+  return 'Imagen: ' + image + ports;
+}
+
 function OverviewPage({ apiState, apiText }: { apiState: ApiState; apiText: string }) {
+  const [serverConfig, setServerConfig] = useState<OverviewServerConfig | null>(null);
+  const [serverRuntime, setServerRuntime] = useState<OverviewServerRuntime | null>(null);
+  const [overviewSummary, setOverviewSummary] = useState<OverviewSummary | null>(null);
+  const [networkLoading, setNetworkLoading] = useState(true);
+  const [showConnectedClients, setShowConnectedClients] = useState(false);
+  const controlContainer = serverRuntime?.containers?.find((container) => {
+    const identity = (String(container.service ?? '') + ' ' + container.name + ' ' + (container.image ?? '')).toLowerCase();
+    return identity.includes('control');
+  });
+  const vpnContainer = serverRuntime?.containers?.find((container) => {
+    const service = container.service?.toLowerCase();
+    if (service) return service.includes('openvpn') && !service.includes('control');
+    const identity = (container.name + ' ' + (container.image ?? '')).toLowerCase();
+    return identity.includes('openvpn') && !identity.includes('control') && (identity.includes('lab') || identity.includes('vpn'));
+  });
+  const containerStatusClass = (container?: OverviewServerContainer) => networkLoading && !serverRuntime ? 'is-pending' : serverRuntime?.docker_available && container?.state === 'running' ? 'is-online' : 'is-offline';
+  const containerStatusText = (container?: OverviewServerContainer) => {
+    if (networkLoading && !serverRuntime) return 'Consultando';
+    if (!serverRuntime?.docker_available) return 'Docker no disponible';
+    if (!container || container.state === 'not_found') return 'No encontrado';
+    if (container.state !== 'running') return 'Detenido · ' + container.state;
+    if (container.health === 'unhealthy') return 'En ejecución · no saludable';
+    if (container.health === 'healthy') return 'En ejecución · saludable';
+    if (container.health === 'starting') return 'En ejecución · comprobando salud';
+    return 'En ejecución · sin healthcheck';
+  };
+
+  useEffect(() => {
+    let active = true;
+    async function loadNetworkSummary() {
+        const [configResponse, runtimeResponse, summaryResponse] = await Promise.all([
+          fetch('/api/server/config', { headers: { Accept: 'application/json' } }),
+          fetch('/api/server/runtime', { headers: { Accept: 'application/json' }, cache: 'no-store' }),
+          fetch('/api/overview/summary', { headers: { Accept: 'application/json' }, cache: 'no-store' }),
+        ]).catch(() => [null, null, null]);
+      const configPayload = configResponse?.ok
+        ? ((await configResponse.json().catch(() => null)) as OverviewServerConfigResponse | null)
+        : null;
+      const runtimePayload = runtimeResponse?.ok
+        ? ((await runtimeResponse.json().catch(() => null)) as OverviewServerRuntime | null)
+        : null;
+        const summaryPayload = summaryResponse?.ok
+          ? ((await summaryResponse.json().catch(() => null)) as OverviewSummary | null)
+          : null;
+      if (!active) return;
+      setServerConfig(configPayload?.config ?? null);
+      setServerRuntime(runtimePayload);
+        setOverviewSummary(summaryPayload);
+      setNetworkLoading(false);
+    }
+    void loadNetworkSummary();
+      const refreshInterval = window.setInterval(() => { void loadNetworkSummary(); }, 15000);
+    return () => { active = false; window.clearInterval(refreshInterval); };
+  }, []);
+
+  const webProtocol = window.location.protocol === 'https:' ? 'HTTPS' : 'HTTP';
+  const webPort = window.location.port || (webProtocol === 'HTTPS' ? '443' : '80');
+  const webHost = window.location.hostname || 'localhost';
+  const vpnAddress = serverConfig?.public_host?.trim() || 'Pendiente de configurar';
+  const vpnListener = networkLoading
+    ? 'Consultando servicio…'
+    : serverRuntime?.available && serverRuntime.listener_port
+      ? (serverRuntime.listener_protocol || serverConfig?.protocol || 'OpenVPN').toUpperCase() + ' · puerto ' + serverRuntime.listener_port
+      : 'Servicio no disponible';
+  const vpnNetwork = serverRuntime?.available && serverRuntime.vpn_network
+    ? serverRuntime.vpn_network
+    : serverConfig?.vpn_network || '—';
   return (
     <div className="page-content">
       <section className="page-heading">
         <div>
           <div className="eyebrow"><span className="eyebrow-line" />PANEL DE CONTROL</div>
           <h1>Resumen</h1>
-          <p>Estado general del entorno de desarrollo OpenVPN Manager.</p>
+          <p>Estado general del servidor OpenVPN y del portal.</p>
         </div>
-        <span className="environment-pill"><span />DESARROLLO</span>
+        <span className="environment-pill"><span />SERVICIO ACTIVO</span>
       </section>
       <section className="metrics-grid" aria-label="Indicadores del entorno">
         <article className="metric-card">
-          <div className="metric-top"><span>Servicio VPN</span><span className="metric-icon amber">◇</span></div>
-          <div className="metric-value">No configurado</div>
-          <div className="metric-foot"><span className="mini-dot amber-dot" />Pendiente de desarrollo</div>
+          <div className="metric-top"><span>Servicio VPN</span><span className={serverRuntime?.available ? 'metric-icon green' : 'metric-icon amber'}>◇</span></div>
+          <div className="metric-value">{serverRuntime?.available ? 'En ejecución' : networkLoading ? 'Consultando' : 'No disponible'}</div>
+          <div className="metric-foot"><span className={serverRuntime?.available ? 'mini-dot online-dot' : 'mini-dot amber-dot'} />{serverRuntime?.available ? 'Listener activo' : networkLoading ? 'Consultando estado' : 'Servicio no disponible'}</div>
         </article>
         <article className="metric-card">
           <div className="metric-top"><span>Perfiles</span><span className="metric-icon blue">▤</span></div>
-          <div className="metric-value">—</div>
-          <div className="metric-foot">La gestión aún no está implementada</div>
+          <div className="metric-value">{overviewSummary ? overviewSummary.profiles : networkLoading ? '…' : '—'}</div>
+          <div className="metric-foot">{overviewSummary ? 'Perfiles emitidos y activos' : networkLoading ? 'Consultando perfiles' : 'No se pudo consultar'}</div>
         </article>
         <article className="metric-card">
           <div className="metric-top"><span>Clientes conectados</span><span className="metric-icon violet">◎</span></div>
-          <div className="metric-value">—</div>
-          <div className="metric-foot">La consulta aún no está implementada</div>
+          <div className="metric-value">{serverRuntime?.available && typeof serverRuntime.active_clients === 'number' ? serverRuntime.active_clients : '—'}</div>
+          <div className="metric-foot">{serverRuntime?.available ? 'Conexiones actuales de OpenVPN' : networkLoading ? 'Consultando el servicio' : 'Estado no disponible'}</div>
+              <button type="button" className="connected-clients-trigger" onClick={() => setShowConnectedClients(true)} disabled={!serverRuntime?.available}>Ver detalles</button>
+              {showConnectedClients && (
+                <div className="connected-clients-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowConnectedClients(false); }}>
+                  <section className="connected-clients-dialog" role="dialog" aria-modal="true" aria-labelledby="connected-clients-title" onKeyDown={(event) => { if (event.key === 'Escape') setShowConnectedClients(false); }}>
+                    <header className="connected-clients-dialog-header">
+                      <div><span className="connected-clients-eyebrow">ESTADO EN TIEMPO REAL</span><h2 id="connected-clients-title">Clientes conectados</h2><p>Perfiles con una sesión activa en OpenVPN.</p></div>
+                      <button type="button" className="connected-clients-close" aria-label="Cerrar detalles" autoFocus onClick={() => setShowConnectedClients(false)}>×</button>
+                    </header>
+                    {serverRuntime?.connected_clients?.length ? (
+                      <div className="connected-clients-list">
+                        {serverRuntime.connected_clients.map((client) => (
+                          <article className="connected-client-row" key={`${client.profile_name}-${client.vpn_address ?? ''}`}>
+                            <div className="connected-client-avatar" aria-hidden="true">{client.profile_name.slice(0, 1).toUpperCase()}</div>
+                            <div className="connected-client-info"><strong>{client.profile_name}</strong><span>Perfil conectado</span></div>
+                            <dl>
+                              {client.vpn_address && <div><dt>IP VPN</dt><dd>{client.vpn_address}</dd></div>}
+                              {client.source_address && <div><dt>Origen</dt><dd>{client.source_address}</dd></div>}
+                              {client.connected_since && <div><dt>Conectado desde</dt><dd>{client.connected_since}</dd></div>}
+                            </dl>
+                          </article>
+                        ))}
+                      </div>
+                    ) : <p className="connected-clients-empty">No hay perfiles conectados en este momento.</p>}
+                  </section>
+                </div>
+              )}
         </article>
       </section>
       <section className="panels-grid">
         <article className="panel server-panel" id="server">
           <div className="panel-heading">
             <div><span className="panel-kicker">ESTADO DEL SISTEMA</span><h2>Servidor VPN</h2></div>
-            <span className="pending-badge"><span />Sin configurar</span>
+            <span className={'server-runtime-pill ' + (serverRuntime?.available ? 'is-online' : networkLoading ? 'is-pending' : 'is-offline')}><i aria-hidden="true" />{serverRuntime?.available ? 'En ejecución' : networkLoading ? 'Consultando' : 'No disponible'}</span>
           </div>
           <div className="server-message">
             <div className="server-symbol" aria-hidden="true">
               <svg viewBox="0 0 48 48" fill="none"><rect x="9" y="9" width="30" height="12" rx="3" stroke="currentColor" strokeWidth="1.7" /><rect x="9" y="27" width="30" height="12" rx="3" stroke="currentColor" strokeWidth="1.7" /><circle cx="15" cy="15" r="1.6" fill="currentColor" /><circle cx="15" cy="33" r="1.6" fill="currentColor" /><path d="M21 15h12M21 33h12" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" /></svg>
             </div>
             <div>
-              <h3>OpenVPN todavía no está configurado</h3>
-              <p>Esta primera versión prepara la interfaz y la API. Aún no instala, modifica ni controla servicios VPN en esta máquina.</p>
+              <h3>{serverRuntime?.available ? 'OpenVPN en ejecución' : networkLoading ? 'Consultando estado de OpenVPN' : 'OpenVPN no disponible'}</h3>
+            <p>{serverRuntime?.available ? 'Servicio activo; el número de conexiones se actualiza periódicamente.' : 'No se pudo confirmar el estado del servicio OpenVPN. Consulta Servidor VPN para ver el detalle.'}</p>
             </div>
           </div>
           <div className="server-details">
@@ -890,21 +1052,63 @@ function OverviewPage({ apiState, apiText }: { apiState: ApiState; apiText: stri
             <div><span>API</span><strong className={'api-value ' + apiState}><i />{apiText}</strong></div>
           </div>
         </article>
-        <article className="panel activity-panel">
+        <article className="panel network-summary-panel">
           <div className="panel-heading">
-            <div><span className="panel-kicker">SEGUIMIENTO</span><h2>Actividad reciente</h2></div>
-            <span className="activity-range">Ahora</span>
+            <div>
+              <span className="panel-kicker">RED DEL SERVIDOR</span>
+              <h2>Direcciones y puertos</h2>
+            </div>
+            <span className={'server-runtime-pill ' + (serverRuntime?.available ? 'is-online' : networkLoading ? 'is-pending' : 'is-offline')}>
+              <i aria-hidden="true" />{serverRuntime?.available ? 'EN EJECUCIÓN' : networkLoading ? 'CONSULTANDO' : 'NO DISPONIBLE'}
+            </span>
           </div>
-          <div className="empty-state">
-            <div className="empty-icon" aria-hidden="true">↗</div>
-            <strong>Aún no hay actividad</strong>
-            <p>Los eventos aparecerán aquí cuando implementemos la gestión del servidor.</p>
+          <p className="network-summary-copy">Datos actuales para conectar con el servidor VPN y con este panel web.</p>
+          <div className="network-summary-grid">
+            <div className="network-summary-item">
+              <span>IP o DNS del servidor VPN</span>
+              <strong>{vpnAddress}</strong>
+            </div>
+            <div className="network-summary-item">
+              <span>Listener OpenVPN</span>
+              <strong>{vpnListener}</strong>
+            </div>
+            <div className="network-summary-item">
+              <span>Red VPN</span>
+              <strong>{vpnNetwork}</strong>
+            </div>
+            <div className="network-summary-item">
+              <span>Acceso web al panel</span>
+              <strong>{webHost} · {webProtocol} / puerto {webPort}</strong>
+            </div>
           </div>
+          <p className="network-summary-footnote">El listener muestra el estado real de OpenVPN. La dirección del panel indica el acceso web actual.</p>
+        </article>
+        <article className="panel components-summary-panel">
+          <div className="panel-heading">
+            <div><span className="panel-kicker">ESTADO DEL ENTORNO</span><h2>Servicios y contenedores</h2></div>
+            <span className="server-runtime-pill is-online">INFORMACIÓN</span>
+          </div>
+          <p className="network-summary-copy">Estado del portal y del servicio OpenVPN.</p>
+          <div className="component-status-list">
+              <div className="component-status-card">
+                <div><strong>Servicio OpenVPN</strong><span>{vpnContainer ? containerDetails(vpnContainer, true) : 'Contenedor del servidor VPN'}</span></div>
+                <span className={'component-status ' + containerStatusClass(vpnContainer)}><i aria-hidden="true" />{containerStatusText(vpnContainer)}</span>
+              </div>
+              <div className="component-status-card">
+                <div><strong>Control de OpenVPN</strong><span>{controlContainer ? containerDetails(controlContainer) : 'Control de configuraci\u00f3n OpenVPN'}</span></div>
+                <span className={'component-status ' + containerStatusClass(controlContainer)}><i aria-hidden="true" />{containerStatusText(controlContainer)}</span>
+              </div>
+              <div className="component-status-card">
+                <div><strong>API del portal</strong><span>Servicio de gestión y autenticación</span></div>
+                <span className={'component-status ' + (apiState === 'checking' ? 'is-pending' : apiState === 'online' ? 'is-online' : 'is-offline')}><i aria-hidden="true" />{apiText}</span>
+              </div>
+            </div>
+            <p className="network-summary-footnote">{serverRuntime?.docker_available ? "Estado e imagen leídos directamente de Docker; aquí solo se muestra información." : "No se pudo consultar Docker. El estado funcional de VPN y control sigue disponible en Servidor VPN."}</p>
         </article>
       </section>
       <footer className="page-footer">
         <span>OpenVPN Manager <b>v0.1.0</b></span>
-        <span><i />Prototipo local · laboratorio aislado UDP 1195</span>
+        <span><i />OpenVPN Manager · Gestión segura de OpenVPN</span>
       </footer>
     </div>
   );

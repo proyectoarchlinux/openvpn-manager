@@ -1,0 +1,71 @@
+services:
+  openvpn-lab:
+    profiles: [lab]
+    image: openvpn-manager-openvpn:latest
+    pull_policy: never
+    container_name: openvpn-manager-openvpn
+    restart: unless-stopped
+    environment:
+      OPENVPN_LAB_REMOTE_HOST: ${OPENVPN_LAB_REMOTE_HOST}
+      OPENVPN_LAB_HOST_UID: ${OPENVPN_LAB_HOST_UID:-1000}
+      OPENVPN_LAB_HOST_GID: ${OPENVPN_LAB_HOST_GID:-1000}
+      OPENVPN_LAB_PORT: ${OPENVPN_LAB_PORT:-1195}
+      OPENVPN_LAB_PROTOCOL: ${OPENVPN_LAB_PROTOCOL:-udp}
+      OPENVPN_LAB_NETWORK: ${OPENVPN_LAB_NETWORK:-10.77.0.0/24}
+    ports:
+      - "${OPENVPN_LAB_BIND_ADDRESS}:${OPENVPN_LAB_PORT:-1195}:${OPENVPN_LAB_PORT:-1195}/${OPENVPN_LAB_PROTOCOL:-udp}"
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=32m
+    volumes:
+      - openvpn_lab_pki:/var/lib/openvpn
+      - ./exports:/exports
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /tmp/openvpn-status.log"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 15s
+
+  openvpn-lab-control:
+    profiles: [lab]
+    image: openvpn-manager-control:latest
+    pull_policy: never
+    container_name: openvpn-manager-control
+    restart: unless-stopped
+    user: "0:65534"
+    entrypoint: ["/usr/bin/python3", "/usr/local/sbin/openvpn-lab-control"]
+    depends_on:
+      openvpn-lab:
+        condition: service_healthy
+    environment:
+      OPENVPN_LAB_HOST_UID: ${OPENVPN_LAB_HOST_UID:-1000}
+      OPENVPN_LAB_HOST_GID: ${OPENVPN_LAB_HOST_GID:-1000}
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=16m
+    volumes:
+      - openvpn_lab_pki:/var/lib/openvpn
+      - ./exports:/exports
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/python3
+        - -c
+        - 'import json, socket, sys; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(3); s.connect("/exports/control.sock"); s.sendall((json.dumps({"operation":"health"}) + chr(10)).encode()); r=json.loads(s.makefile("rb").readline()); s.close(); sys.exit(0 if r.get("ok") and r.get("available") else 1)'
+
+volumes:
+  openvpn_lab_pki:
+    external: true
+    name: openvpn-manager-lab-pki

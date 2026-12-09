@@ -1,0 +1,3 @@
+# Restrict root commands to the fixed lab reconfigure unit and read-only status helper.
+%openvpn-manager ALL=(root) NOPASSWD: /usr/bin/systemctl start openvpn-manager-lab-reconfigure.service
+%openvpn-manager ALL=(root) NOPASSWD: /usr/local/sbin/openvpn-manager-container-status

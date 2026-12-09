@@ -1,0 +1,94 @@
+#!/usr/bin/python3
+import json
+import os
+import subprocess
+import sys
+
+# Canonical names are used by the UI. Legacy names keep older installs visible
+# until their containers are recreated by the updated Compose definition.
+CONTAINERS = (
+    ("openvpn-manager-openvpn", "openvpn-manager-lab"),
+    ("openvpn-manager-control", "openvpn-manager-lab-control"),
+)
+FORMAT = '{{.Name}}|{{.Config.Image}}|{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}|{{.State.StartedAt}}|{{json .NetworkSettings.Ports}}|{{if .Config.Labels}}{{if index .Config.Labels "com.docker.compose.service"}}{{index .Config.Labels "com.docker.compose.service"}}{{else}}none{{end}}{{else}}none{{end}}'
+
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 1:
+        print(json.dumps({"available": False, "containers": []}))
+        return 1
+    try:
+        daemon = subprocess.run(
+            ["/usr/bin/docker", "info", "--format", "{{.ServerVersion}}"],
+            capture_output=True,
+            text=True,
+            timeout=4,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        print(json.dumps({"available": False, "containers": []}))
+        return 0
+    if daemon.returncode != 0:
+        print(json.dumps({"available": False, "containers": []}))
+        return 0
+
+    containers = []
+    for name, legacy_name in CONTAINERS:
+        try:
+            result = subprocess.run(
+                ["/usr/bin/docker", "inspect", "--format", FORMAT, name],
+                capture_output=True,
+                text=True,
+                timeout=4,
+                check=False,
+            )
+            if result.returncode != 0:
+                result = subprocess.run(
+                    ["/usr/bin/docker", "inspect", "--format", FORMAT, legacy_name],
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                    check=False,
+                )
+        except (OSError, subprocess.TimeoutExpired):
+            containers.append(
+                {"name": name, "image": None, "state": "unknown", "health": None,
+                 "started_at": None, "ports": []}
+            )
+            continue
+
+        parts = result.stdout.strip().split("|", 6)
+        if result.returncode != 0 or len(parts) != 7:
+            containers.append(
+                {"name": name, "image": None, "state": "not_found", "health": None,
+                 "started_at": None, "ports": []}
+            )
+            continue
+        try:
+            port_map = json.loads(parts[5]) or {}
+        except json.JSONDecodeError:
+            port_map = {}
+        ports = []
+        for container_port, bindings in port_map.items():
+            if bindings:
+                for binding in bindings:
+                    host_ip = binding.get("HostIp") or "0.0.0.0"
+                    ports.append(f"{host_ip}:{binding.get('HostPort')}\u2192{container_port}")
+            else:
+                ports.append(f"Sin publicar \u00b7 {container_port}")
+        started_at = None if parts[4].startswith("0001-") else parts[4]
+        containers.append({
+            "name": name,
+            "image": parts[1],
+            "state": parts[2],
+            "health": None if parts[3] == "none" else parts[3],
+            "started_at": started_at,
+            "ports": ports,
+            "service": None if parts[6] == "none" else parts[6],
+        })
+    print(json.dumps({"available": True, "containers": containers}, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

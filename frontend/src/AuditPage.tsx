@@ -35,6 +35,7 @@ const actionLabels: Record<string, string> = {
   'user.bootstrap': 'Administrador configurado',
   'user.created': 'Usuario creado',
   'user.updated': 'Usuario actualizado',
+  'user.deleted': 'Usuario eliminado',
   'login.succeeded': 'Inicio de sesión correcto',
   'login.failed': 'Inicio de sesión rechazado',
   logout: 'Cierre de sesión',

@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-DATABASE_PATH = Path(__file__).resolve().parent.parent / "data" / "openvpn_manager_dev.sqlite3"
+DATABASE_PATH = Path(os.getenv("OPENVPN_MANAGER_DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "openvpn_manager_dev.sqlite3")))
 SESSION_COOKIE = "ovpn_manager_session"
 CSRF_COOKIE = "ovpn_manager_csrf"
 SESSION_TTL_SECONDS = 8 * 60 * 60
@@ -60,6 +60,14 @@ def initialize_auth_schema() -> None:
         connection.execute("""CREATE TABLE IF NOT EXISTS admin_audit_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT, actor_username TEXT, event_type TEXT NOT NULL,
             target_username TEXT, details_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+        )""")
+
+
+        connection.execute("""CREATE TABLE IF NOT EXISTS portal_initial_setup (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            vpn_configured INTEGER NOT NULL DEFAULT 0 CHECK (vpn_configured IN (0, 1)),
+            completed_at TEXT,
+            updated_at TEXT NOT NULL
         )""")
 
 
@@ -129,6 +137,17 @@ def create_initial_admin(username: str, password: str) -> None:
         connection.execute("INSERT INTO users (username, password_hash, role, is_active, created_at) VALUES (?, ?, 'admin', 1, ?)",
                            (username, password_hash, utc_now()))
         record_audit(connection, None, "user.bootstrap", username, {"role": "admin"})
+        connection.execute(
+            """
+            INSERT INTO portal_initial_setup (id, vpn_configured, completed_at, updated_at)
+            VALUES (1, 0, NULL, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                vpn_configured = 0,
+                completed_at = NULL,
+                updated_at = excluded.updated_at
+            """,
+            (utc_now(),),
+        )
 
 
 def current_user(request: Request) -> dict:
@@ -265,16 +284,52 @@ def _is_loopback_host(host: str | None) -> bool:
         return False
 
 
+def _is_private_network_host(host: str | None) -> bool:
+    if not host:
+        return False
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or address.is_private
+    except ValueError:
+        return False
+
+
+def _origin_matches_request(request: Request, origin) -> bool:
+    try:
+        request_host = urlsplit(f"//{request.headers.get('host', '')}")
+        request_scheme = request.headers.get("x-forwarded-proto", request.url.scheme).split(",", 1)[0].strip().lower()
+        if (
+            request_scheme not in {"http", "https"}
+            or origin.scheme.lower() != request_scheme
+            or not origin.hostname
+            or not request_host.hostname
+        ):
+            return False
+        default_port = 443 if request_scheme == "https" else 80
+        forwarded_port = request.headers.get("x-forwarded-port", "").strip()
+        request_port = int(forwarded_port) if forwarded_port else (request_host.port or default_port)
+        origin_port = origin.port or default_port
+        return origin.hostname.casefold() == request_host.hostname.casefold() and origin_port == request_port
+    except ValueError:
+        return False
+
+
 @router.post("/api/auth/setup", status_code=status.HTTP_201_CREATED)
 def setup_first_admin(payload: SetupPayload, request: Request, response: Response) -> dict:
     client_host = request.client.host if request.client else None
     origin = urlsplit(request.headers.get("origin", ""))
+    if _is_loopback_host(client_host):
+        proxy_client_host = request.headers.get("x-real-ip", "").strip()
+        if proxy_client_host:
+            client_host = proxy_client_host
     if (
-        not _is_loopback_host(client_host)
+        not _is_private_network_host(client_host)
         or origin.scheme not in {"http", "https"}
-        or not _is_loopback_host(origin.hostname)
+        or not _origin_matches_request(request, origin)
     ):
-        raise HTTPException(status_code=403, detail="El alta inicial solo se permite desde el navegador local.")
+        raise HTTPException(status_code=403, detail="El alta inicial solo se permite desde este equipo o una red privada del mismo sitio.")
     if has_users():
         raise HTTPException(status_code=409, detail="El administrador inicial ya está creado.")
     try:
@@ -298,6 +353,47 @@ def setup_first_admin(payload: SetupPayload, request: Request, response: Respons
         record_audit(connection, user["username"], "login.succeeded", user["username"])
     set_session_cookies(response, token, csrf_token)
     return session_payload(user, csrf_token)
+
+
+@router.get("/api/auth/setup/status")
+def get_initial_setup_status(user: dict = Depends(current_user)) -> dict:
+    if user["role"] != "admin":
+        return {"required": False, "vpn_configured": False}
+    with closing(connect_database()) as connection:
+        row = connection.execute(
+            "SELECT vpn_configured, completed_at FROM portal_initial_setup WHERE id = 1"
+        ).fetchone()
+    if row is None:
+        return {"required": False, "vpn_configured": False}
+    return {
+        "required": row["completed_at"] is None,
+        "vpn_configured": bool(row["vpn_configured"]),
+    }
+
+
+@router.post("/api/auth/setup/complete")
+def complete_initial_setup(
+    user: dict = Depends(require_roles("admin")),
+    _: None = Depends(require_csrf),
+) -> dict:
+    completed_at = utc_now()
+    with closing(connect_database()) as connection, connection:
+        row = connection.execute(
+            "SELECT vpn_configured, completed_at FROM portal_initial_setup WHERE id = 1"
+        ).fetchone()
+        if row is None:
+            return {"required": False, "completed": True}
+        if not row["vpn_configured"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Aplica primero la configuración del servidor VPN.",
+            )
+        connection.execute(
+            "UPDATE portal_initial_setup SET completed_at = ?, updated_at = ? WHERE id = 1",
+            (completed_at, completed_at),
+        )
+        record_audit(connection, user["username"], "portal.initial_setup_completed", "portal")
+    return {"required": False, "completed": True}
 
 
 @router.post("/api/auth/login")
@@ -377,6 +473,9 @@ def update_user(user_id: int, payload: UserUpdatePayload, user: dict = Depends(r
             raise HTTPException(status_code=404, detail="No se encontró el usuario.")
         next_role = payload.role or target["role"]
         next_active = payload.is_active if payload.is_active is not None else bool(target["is_active"])
+        if not next_active and target["id"] == user["id"]:
+            connection.rollback()
+            raise HTTPException(status_code=409, detail="No puedes desactivar la cuenta con la que has iniciado sesión.")
         if target["role"] == "admin" and target["is_active"] and (next_role != "admin" or not next_active):
             other_admin = connection.execute("SELECT 1 FROM users WHERE role='admin' AND is_active=1 AND id<>? LIMIT 1", (user_id,)).fetchone()
             if other_admin is None:
@@ -398,6 +497,46 @@ def update_user(user_id: int, payload: UserUpdatePayload, user: dict = Depends(r
         connection.commit()
         row = connection.execute("SELECT id, username, role, is_active, created_at FROM users WHERE id = ?", (user_id,)).fetchone()
     return public_user(row)
+
+
+@router.delete("/api/admin/users/{user_id}")
+def delete_user(user_id: int, user: dict = Depends(require_csrf)) -> dict:
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Solo un administrador puede gestionar usuarios.")
+
+    with closing(connect_database()) as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        target = connection.execute(
+            "SELECT id, username, role, is_active FROM users WHERE id = ?",
+            (user_id,),
+        ).fetchone()
+        if target is None:
+            connection.rollback()
+            raise HTTPException(status_code=404, detail="No se encontró el usuario.")
+        if target["id"] == user["id"]:
+            connection.rollback()
+            raise HTTPException(status_code=409, detail="No puedes eliminar la cuenta con la que has iniciado sesión.")
+        if target["role"] == "admin" and target["is_active"]:
+            active_admins = connection.execute(
+                "SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND is_active = 1"
+            ).fetchone()["total"]
+            if active_admins <= 1:
+                connection.rollback()
+                raise HTTPException(status_code=409, detail="No puedes eliminar el último administrador activo.")
+
+        connection.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
+        connection.execute("DELETE FROM auth_login_attempts WHERE username = ?", (target["username"],))
+        record_audit(
+            connection,
+            user["username"],
+            "user.deleted",
+            target["username"],
+            {"role": target["role"], "was_active": bool(target["is_active"])},
+        )
+        connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        connection.commit()
+
+    return {"deleted": True, "username": target["username"]}
 
 
 @router.get("/api/admin/audit-events")

@@ -1,0 +1,215 @@
+#!/usr/bin/python3
+import fcntl
+
+import http.client
+import json
+import os
+import shutil
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+
+CERT_PATH = Path('/etc/ssl/certs/openvpn-manager-dev.crt')
+KEY_PATH = Path('/etc/ssl/private/openvpn-manager-dev.key')
+NGINX_CONFIG = Path('/etc/nginx/conf.d/openvpn-manager.conf')
+BACKUP_ROOT = Path('/var/backups/openvpn-manager/ssl')
+LOCK_PATH = Path('/run/lock/openvpn-manager-ssl.lock')
+MAX_INPUT = 2_200_000
+
+
+class InvalidCertificate(Exception):
+    pass
+
+
+def emit(payload, code=0):
+    print(json.dumps(payload, ensure_ascii=False, separators=(',', ':')))
+    raise SystemExit(code)
+
+
+def run(command, timeout=10, binary=False):
+    return subprocess.run(command, capture_output=True, text=not binary, timeout=timeout, check=False)
+
+
+def write_secure(path, value, mode, group_id=0):
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(path, flags, mode)
+    try:
+        os.fchown(fd, 0, group_id)
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, 'wb', closefd=False) as stream:
+            stream.write(value)
+            stream.flush()
+            os.fsync(stream.fileno())
+    finally:
+        os.close(fd)
+
+
+def parse_certificate(cert_file, key_file, work_dir):
+    cert_info = run([
+        '/usr/bin/openssl', 'x509', '-in', str(cert_file), '-noout', '-subject', '-issuer',
+        '-startdate', '-enddate', '-fingerprint', '-sha256', '-nameopt', 'RFC2253',
+    ], timeout=8)
+    if cert_info.returncode != 0:
+        raise InvalidCertificate('El certificado PEM no se puede leer.')
+    fields = {}
+    for line in cert_info.stdout.splitlines():
+        if '=' in line:
+            name, value = line.split('=', 1)
+            fields[name.strip().lower()] = value.strip()
+    try:
+        not_before = datetime.strptime(fields['notbefore'], '%b %d %H:%M:%S %Y GMT').replace(tzinfo=timezone.utc)
+        not_after = datetime.strptime(fields['notafter'], '%b %d %H:%M:%S %Y GMT').replace(tzinfo=timezone.utc)
+    except (KeyError, ValueError) as error:
+        raise InvalidCertificate('El certificado no tiene fechas de validez reconocibles.') from error
+    now = datetime.now(timezone.utc)
+    if not_before > now:
+        raise InvalidCertificate('El certificado todavía no es válido.')
+    if not_after <= now:
+        raise InvalidCertificate('El certificado está caducado.')
+
+    cert_public = run(['/usr/bin/openssl', 'x509', '-in', str(cert_file), '-pubkey', '-noout'], timeout=8)
+    if cert_public.returncode != 0 or not cert_public.stdout.startswith('-----BEGIN PUBLIC KEY-----'):
+        raise InvalidCertificate('No se pudo leer la clave pública del certificado.')
+    public_path = work_dir / 'certificate-public.pem'
+    write_secure(public_path, cert_public.stdout.encode('ascii'), 0o600)
+    cert_der = run(['/usr/bin/openssl', 'pkey', '-pubin', '-in', str(public_path), '-outform', 'DER'], timeout=8, binary=True)
+    private_der = run(['/usr/bin/openssl', 'pkey', '-in', str(key_file), '-passin', 'pass:', '-pubout', '-outform', 'DER'], timeout=8, binary=True)
+    if cert_der.returncode != 0 or private_der.returncode != 0:
+        raise InvalidCertificate('La clave privada no es PEM válido o está protegida con contraseña.')
+    if cert_der.stdout != private_der.stdout:
+        raise InvalidCertificate('El certificado y la clave privada no corresponden entre sí.')
+
+    fingerprint = fields.get('sha256 fingerprint', '').replace(':', '').upper()
+    return {
+        'subject': fields.get('subject', ''),
+        'issuer': fields.get('issuer', ''),
+        'not_before': not_before.isoformat(),
+        'not_after': not_after.isoformat(),
+        'fingerprint_sha256': fingerprint,
+    }
+
+
+def ensure_active_targets():
+    config = NGINX_CONFIG.read_text(encoding='utf-8')
+    if f'ssl_certificate {CERT_PATH};' not in config or f'ssl_certificate_key {KEY_PATH};' not in config:
+        raise RuntimeError('La configuración de Nginx no coincide con las rutas SSL previstas; no se modificó ningún certificado.')
+    for target in (CERT_PATH, KEY_PATH):
+        info = target.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError('La ruta SSL activa no es un archivo regular; no se modificó ningún certificado.')
+
+
+def nginx_health_check():
+    context = ssl._create_unverified_context()
+    connection = http.client.HTTPSConnection('127.0.0.1', 443, context=context, timeout=7)
+    try:
+        connection.request('GET', '/', headers={'Host': 'ovpn-dev'})
+        response = connection.getresponse()
+        response.read(2048)
+        return 200 <= response.status < 400
+    finally:
+        connection.close()
+
+
+def restore_from_backup(backup_dir, work_dir, ssl_group_id):
+    cert_restore = work_dir / 'restore.crt'
+    key_restore = work_dir / 'restore.key'
+    write_secure(cert_restore, (backup_dir / 'certificate.crt').read_bytes(), 0o644, 0)
+    write_secure(key_restore, (backup_dir / 'private.key').read_bytes(), 0o600, ssl_group_id)
+    os.replace(cert_restore, CERT_PATH)
+    os.replace(key_restore, KEY_PATH)
+    if run(['/usr/sbin/nginx', '-t'], timeout=10).returncode != 0:
+        return False
+    if run(['/usr/bin/systemctl', 'reload', 'nginx'], timeout=15).returncode != 0:
+        return False
+    return nginx_health_check()
+
+
+def apply_certificate(certificate_pem, private_key_pem, dry_run):
+    if not certificate_pem.startswith('-----BEGIN CERTIFICATE-----'):
+        raise InvalidCertificate('Pega un certificado PEM que empiece por BEGIN CERTIFICATE.')
+    if not private_key_pem.startswith('-----BEGIN '):
+        raise InvalidCertificate('Pega una clave privada en formato PEM.')
+    ssl_group_id = 0
+    with tempfile.TemporaryDirectory(prefix='.openvpn-manager-ssl-', dir='/etc/ssl') as work_name:
+        work_dir = Path(work_name)
+        cert_candidate = work_dir / 'candidate.crt'
+        key_candidate = work_dir / 'candidate.key'
+        write_secure(cert_candidate, certificate_pem.encode('ascii'), 0o600)
+        write_secure(key_candidate, private_key_pem.encode('ascii'), 0o600)
+        certificate = parse_certificate(cert_candidate, key_candidate, work_dir)
+        if dry_run:
+            return {'ok': True, 'dry_run': True, 'certificate': certificate}
+
+        ensure_active_targets()
+        BACKUP_ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chown(BACKUP_ROOT, 0, 0)
+        os.chmod(BACKUP_ROOT, 0o700)
+        backup_id = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
+        backup_dir = BACKUP_ROOT / backup_id
+        backup_dir.mkdir(mode=0o700)
+        shutil.copyfile(CERT_PATH, backup_dir / 'certificate.crt')
+        shutil.copyfile(KEY_PATH, backup_dir / 'private.key')
+        os.chown(backup_dir / 'certificate.crt', 0, 0)
+        os.chown(backup_dir / 'private.key', 0, 0)
+        os.chmod(backup_dir / 'certificate.crt', 0o600)
+        os.chmod(backup_dir / 'private.key', 0o600)
+        (backup_dir / 'metadata.json').write_text(json.dumps({'created_at': datetime.now(timezone.utc).isoformat(), 'subject': certificate['subject'], 'new_fingerprint_sha256': certificate['fingerprint_sha256']}, ensure_ascii=False), encoding='utf-8')
+        os.chown(backup_dir / 'metadata.json', 0, 0)
+        os.chmod(backup_dir / 'metadata.json', 0o600)
+
+        cert_new = work_dir / 'new.crt'
+        key_new = work_dir / 'new.key'
+        write_secure(cert_new, certificate_pem.encode('ascii'), 0o644, 0)
+        write_secure(key_new, private_key_pem.encode('ascii'), 0o600, ssl_group_id)
+        os.replace(cert_new, CERT_PATH)
+        os.replace(key_new, KEY_PATH)
+        try:
+            if run(['/usr/sbin/nginx', '-t'], timeout=12).returncode != 0:
+                raise RuntimeError('Nginx rechazó el certificado; se restaurará el anterior.')
+            if run(['/usr/bin/systemctl', 'reload', 'nginx'], timeout=15).returncode != 0:
+                raise RuntimeError('Nginx no pudo recargarse; se restaurará el certificado anterior.')
+            if not nginx_health_check():
+                raise RuntimeError('La comprobación HTTPS local falló; se restaurará el certificado anterior.')
+        except Exception as error:
+            if not restore_from_backup(backup_dir, work_dir, ssl_group_id):
+                raise RuntimeError('Falló la aplicación y también la reversión automática. La copia de seguridad está en ' + str(backup_dir)) from error
+            raise RuntimeError(str(error) + ' Se restauró el certificado anterior.') from error
+        return {'ok': True, 'certificate': certificate, 'backup_id': backup_id}
+
+
+def main():
+    if os.geteuid() != 0:
+        emit({'ok': False, 'error_code': 'not_root', 'error': 'El aplicador seguro requiere permisos del sistema.'}, 1)
+    try:
+        lock_fd = os.open(LOCK_PATH, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+        with os.fdopen(lock_fd, 'r+') as lock_stream:
+            fcntl.flock(lock_stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            raw = sys.stdin.buffer.read(MAX_INPUT + 1)
+            if len(raw) > MAX_INPUT:
+                emit({'ok': False, 'error_code': 'invalid_certificate', 'error': 'Los archivos del certificado superan el tamaño máximo permitido.'}, 2)
+            data = json.loads(raw.decode('utf-8'))
+            if not isinstance(data, dict) or set(data) != {'certificate_pem', 'private_key_pem', 'dry_run'}:
+                emit({'ok': False, 'error_code': 'invalid_certificate', 'error': 'La solicitud del certificado no tiene el formato esperado.'}, 2)
+            cert = data['certificate_pem']
+            key = data['private_key_pem']
+            dry_run = data['dry_run']
+            if not isinstance(cert, str) or not isinstance(key, str) or not isinstance(dry_run, bool) or len(cert) > 1_048_576 or len(key) > 1_048_576:
+                emit({'ok': False, 'error_code': 'invalid_certificate', 'error': 'Los datos del certificado no tienen un formato válido.'}, 2)
+            result = apply_certificate(cert, key, dry_run)
+            emit(result)
+    except BlockingIOError:
+        emit({'ok': False, 'error_code': 'busy', 'error': 'Ya hay una operación SSL en curso.'}, 1)
+    except InvalidCertificate as error:
+        emit({'ok': False, 'error_code': 'invalid_certificate', 'error': str(error)}, 2)
+    except Exception:
+        emit({'ok': False, 'error_code': 'apply_failed', 'error': 'No se pudo aplicar el certificado. El certificado activo se conserva si la reversión automática terminó correctamente.'}, 1)
+
+
+if __name__ == '__main__':
+    main()

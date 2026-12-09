@@ -1,10 +1,26 @@
 # OpenVPN Manager
 
-Panel web en desarrollo para administrar un servidor OpenVPN. El repositorio incluye una interfaz React/TypeScript y una API FastAPI.
+Portal web autohospedado para administrar una instancia individual de OpenVPN. Incluye una interfaz React/TypeScript, una API FastAPI y servicios en contenedores Docker.
 
-## Estado actual
+## Funciones implementadas
 
-La interfaz y la API son un esqueleto de desarrollo. La ruta GET /api/health solo informa que la API responde. OpenVPN no está instalado ni configurado por este proyecto; no hay administración de clientes ni control de servicios todavía.
+- Asistente de instalación inicial y creación segura de la primera cuenta administradora.
+- Configuración del listener VPN: protocolo, puerto, red privada, DNS, rutas y salida a Internet.
+- Alta y revocación de clientes con certificados individuales y descarga de perfiles .ovpn.
+- Autenticación por certificado y opción de usuario y contraseña por cliente.
+- Parámetros de perfil, como versión TLS, cifrados y tiempos de conexión.
+- Gestión de usuarios administradores, operadores y consulta, con registro de auditoría.
+- Gestión del certificado HTTPS del panel y visualización del estado del servicio y clientes conectados.
+
+## Estado del proyecto
+
+Las funciones principales se han probado en una máquina virtual Debian 13, incluida la conexión VPN y la actualización de perfiles al cambiar los parámetros del servidor. El siguiente hito es validar otra instalación limpia, con especial atención al asistente, la persistencia tras reiniciar y la importación de certificados HTTPS.
+
+Aún no se considera una versión de producción publicada. La imagen Docker de distribución, la publicación en Docker Hub y el lanzamiento del repositorio público se prepararán después de superar la validación en una instalación limpia.
+
+## Preparar Debian 13
+
+Antes de desplegar el portal desde el código fuente, instala las dependencias del anfitrión con `sudo ./deploy/scripts/install-debian-dependencies.sh`. El proceso prepara Python, Nginx, Docker Engine y Compose, y Node.js LTS. Consulta [la guía de dependencias](docs/DEBIAN_DEPENDENCIES.md).
 
 ## Requisitos
 
@@ -38,3 +54,9 @@ Vite escucha en 127.0.0.1:5173 y reenvía las peticiones /api a la API local en 
 - frontend/: interfaz React con TypeScript y Vite.
 - docs/: documentación del proyecto.
 - scripts/: utilidades de desarrollo.
+
+## Licencia
+
+El código original de OpenVPN Manager se ofrece bajo la GNU Affero General Public License, versión 3 (AGPL-3.0-only). Consulta el texto completo en [LICENSE](LICENSE). Si se ofrece una versión modificada a través de una red, la AGPL exige ofrecer a sus usuarios el código fuente correspondiente.
+
+Las dependencias y demás componentes de terceros conservan sus propias licencias y avisos, que deben respetarse por separado.

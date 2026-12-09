@@ -11,7 +11,7 @@ from uuid import UUID
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-EXPORTS_DIR = PROJECT_ROOT / "lab" / "openvpn" / "exports"
+EXPORTS_DIR = Path(os.getenv("OPENVPN_LAB_EXPORTS_DIR", str(PROJECT_ROOT / "lab" / "openvpn" / "exports")))
 CONTROL_SOCKET_PATH = Path(
     os.getenv("OPENVPN_LAB_CONTROL_SOCKET", str(EXPORTS_DIR / "control.sock"))
 )
@@ -75,7 +75,10 @@ def profile_exists(client_id: UUID) -> bool:
         return False
 
 
-def _request(operation: str, client_id: UUID | None = None, remote_host: str | None = None, dns_servers: list[str] | None = None, routes: list[str] | None = None, internet_routing: str | None = None, auth_username: str | None = None, auth_password: str | None = None, confirm_disconnect: bool = False) -> dict[str, object]:
+def _request(operation: str, client_id: UUID | None = None, remote_host: str | None = None, dns_servers: list[str] | None = None, routes: list[str] | None = None, internet_routing: str | None = None, auth_username: str | None = None, auth_password: str | None = None, confirm_disconnect: bool = False,
+    tls_min_version: str | None = None, data_ciphers: list[str] | None = None,
+    connect_timeout: int | None = None, connect_retry_interval: int | None = None,
+    connect_retry_max: int | None = None) -> dict[str, object]:
     request: dict[str, object] = {"operation": operation}
     if client_id is not None:
         common_name = common_name_for(client_id)
@@ -97,6 +100,16 @@ def _request(operation: str, client_id: UUID | None = None, remote_host: str | N
     if auth_username is not None and auth_password is not None:
         request["auth_username"] = auth_username
         request["auth_password"] = auth_password
+    if tls_min_version is not None:
+        request["tls_min_version"] = tls_min_version
+    if data_ciphers is not None:
+        request["data_ciphers"] = data_ciphers
+    if connect_timeout is not None:
+        request["connect_timeout"] = connect_timeout
+    if connect_retry_interval is not None:
+        request["connect_retry_interval"] = connect_retry_interval
+    if connect_retry_max is not None:
+        request["connect_retry_max"] = connect_retry_max
 
     response_bytes = bytearray()
     try:
@@ -158,6 +171,11 @@ def issue_client(
     internet_routing: str = "split",
     auth_username: str | None = None,
     auth_password: str | None = None,
+    tls_min_version: str = "1.2",
+    data_ciphers: list[str] | None = None,
+    connect_timeout: int = 120,
+    connect_retry_interval: int = 5,
+    connect_retry_max: int = 0,
 ) -> None:
     _request(
         "issue",
@@ -168,6 +186,32 @@ def issue_client(
         internet_routing=internet_routing,
         auth_username=auth_username,
         auth_password=auth_password,
+        tls_min_version=tls_min_version,
+        data_ciphers=data_ciphers or ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"],
+        connect_timeout=connect_timeout,
+        connect_retry_interval=connect_retry_interval,
+        connect_retry_max=connect_retry_max,
+    )
+
+
+def refresh_client_profile(
+    client_id: UUID,
+    remote_host: str,
+    tls_min_version: str = "1.2",
+    data_ciphers: list[str] | None = None,
+    connect_timeout: int = 120,
+    connect_retry_interval: int = 5,
+    connect_retry_max: int = 0,
+) -> None:
+    _request(
+        "refresh_profile",
+        client_id,
+        remote_host=remote_host,
+        tls_min_version=tls_min_version,
+        data_ciphers=data_ciphers or ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"],
+        connect_timeout=connect_timeout,
+        connect_retry_interval=connect_retry_interval,
+        connect_retry_max=connect_retry_max,
     )
 
 

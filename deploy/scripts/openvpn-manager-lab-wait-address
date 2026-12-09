@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+ENV_FILE=${OPENVPN_MANAGER_LAB_ENV_FILE:-/etc/openvpn-manager/lab.env}
+[ -r "$ENV_FILE" ] || {
+  printf 'OpenVPN lab environment file is missing: %s\n' "$ENV_FILE" >&2
+  exit 1
+}
+
+. "$ENV_FILE"
+address=${OPENVPN_LAB_BIND_ADDRESS:-}
+case "$address" in
+  ""|0.0.0.0|::) exit 0 ;;
+esac
+
+attempt=0
+while [ "$attempt" -lt 120 ]; do
+  if /usr/sbin/ip -o address show | /usr/bin/awk -v wanted="$address" '
+    {
+      split($4, cidr, "/")
+      if (cidr[1] == wanted) found = 1
+    }
+    END { exit !found }
+  '; then
+    exit 0
+  fi
+  attempt=$((attempt + 1))
+  /usr/bin/sleep 1
+done
+
+printf 'Configured OpenVPN bind address %s did not appear on a local interface within 120 seconds.\n' "$address" >&2
+exit 1

@@ -1,0 +1,192 @@
+#!/bin/sh
+set -eu
+
+APP_USER=
+APP_UNIT=openvpn-manager.service
+APP_ROOT=
+BIND_ADDRESS=
+REMOTE_HOST=
+PORT=
+PROTOCOL=udp
+VPN_NETWORK=10.77.0.0/24
+
+usage() {
+  cat <<'EOF'
+Usage (root): install-openvpn-manager-lab-reconfigure \
+  --app-user USER --app-unit UNIT --app-root PATH \
+  --bind-address IPv4 --remote-host IP_OR_DNS --port PORT \
+  [--protocol udp|tcp] [--vpn-network CIDR]
+
+Installs the restricted reconfiguration bridge and starts the isolated lab.
+It is for a fresh lab install. Existing exported profiles are never overwritten.
+EOF
+}
+
+fail() { printf '%s\n' "Error: $*" >&2; exit 1; }
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --app-user) [ "$#" -ge 2 ] || fail 'falta --app-user'; APP_USER=$2; shift 2 ;;
+    --app-unit) [ "$#" -ge 2 ] || fail 'falta --app-unit'; APP_UNIT=$2; shift 2 ;;
+    --app-root) [ "$#" -ge 2 ] || fail 'falta --app-root'; APP_ROOT=$2; shift 2 ;;
+    --bind-address) [ "$#" -ge 2 ] || fail 'falta --bind-address'; BIND_ADDRESS=$2; shift 2 ;;
+    --remote-host) [ "$#" -ge 2 ] || fail 'falta --remote-host'; REMOTE_HOST=$2; shift 2 ;;
+    --port) [ "$#" -ge 2 ] || fail 'falta --port'; PORT=$2; shift 2 ;;
+    --protocol) [ "$#" -ge 2 ] || fail 'falta --protocol'; PROTOCOL=$2; shift 2 ;;
+    --vpn-network) [ "$#" -ge 2 ] || fail 'falta --vpn-network'; VPN_NETWORK=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; fail "opción desconocida: $1" ;;
+  esac
+done
+
+[ "$(id -u)" -eq 0 ] || fail 'ejecútalo con permisos de administrador.'
+command -v docker >/dev/null || fail 'Docker Engine no está instalado.'
+command -v systemctl >/dev/null || fail 'systemd no está disponible.'
+command -v visudo >/dev/null || fail 'sudo no está instalado.'
+[ -n "$APP_USER" ] && [ -n "$APP_ROOT" ] && [ -n "$BIND_ADDRESS" ] && [ -n "$REMOTE_HOST" ] && [ -n "$PORT" ] || { usage >&2; fail 'faltan parámetros obligatorios.'; }
+case "$APP_USER" in *[!a-zA-Z0-9_-]*|'') fail 'nombre de usuario no válido.' ;; esac
+case "$APP_UNIT" in *[!a-zA-Z0-9_.@-]*|'') fail 'nombre de servicio no válido.' ;; esac
+case "$PORT" in *[!0-9]*|'') fail 'el puerto debe ser numérico.' ;; esac
+case "$PROTOCOL" in udp|tcp) ;; *) fail 'el protocolo debe ser udp o tcp.' ;; esac
+
+getent passwd "$APP_USER" >/dev/null || fail "no existe el usuario $APP_USER."
+id "$APP_USER" >/dev/null 2>&1 || fail "no se pudo leer la cuenta $APP_USER."
+APP_UID=$(id -u "$APP_USER")
+APP_GID=$(id -g "$APP_USER")
+APP_ROOT=$(realpath -e -- "$APP_ROOT")
+APP_DATA_DIR=/var/lib/openvpn-manager/app
+APP_DB_PATH=$APP_DATA_DIR/openvpn_manager.sqlite3
+SOURCE_DB=$APP_ROOT/backend/data/openvpn_manager_dev.sqlite3
+[ ! -e "$APP_DB_PATH" ] || fail "ya existe $APP_DB_PATH; usa el procedimiento de actualización, no el instalador inicial."
+[ ! -e "$SOURCE_DB" ] || fail "hay una base de datos en el árbol del código; respáldala y migra los datos antes de instalar."
+[ -f "$APP_ROOT/lab/openvpn/compose.yaml" ] || fail 'no encuentro lab/openvpn/compose.yaml en --app-root.'
+[ -f "$APP_ROOT/lab/openvpn/Dockerfile" ] || fail 'no encuentro el Dockerfile del laboratorio.'
+[ -f "$APP_ROOT/deploy/openvpn-manager-lab-compose.yaml" ] || fail 'no encuentro el Compose protegido del laboratorio.'
+[ -f "$APP_ROOT/deploy/scripts/openvpn-manager-container-status" ] || fail 'no encuentro el lector del estado de contenedores.'
+[ "$(systemctl show -p User --value "$APP_UNIT" 2>/dev/null)" = "$APP_USER" ] || fail 'el usuario de --app-user no coincide con User= del servicio API.'
+
+python3 - "$BIND_ADDRESS" "$REMOTE_HOST" "$PORT" "$PROTOCOL" "$VPN_NETWORK" <<'PY'
+import ipaddress, re, sys
+bind, remote, port, protocol, network = sys.argv[1:]
+try:
+    if ipaddress.ip_address(bind).version != 4:
+        raise ValueError
+    if not 1 <= int(port) <= 65535:
+        raise ValueError
+    if protocol not in {"udp", "tcp"}:
+        raise ValueError
+    vpn = ipaddress.ip_network(network, strict=False)
+    private_ranges = tuple(ipaddress.ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+    if vpn.version != 4 or not 16 <= vpn.prefixlen <= 29 or not any(vpn.subnet_of(item) for item in private_ranges):
+        raise ValueError
+    try:
+        address = ipaddress.ip_address(remote)
+        if address.version != 4:
+            raise ValueError
+    except ValueError:
+        normalized = remote.rstrip(".")
+        if not normalized or len(normalized) > 253 or not all(
+            len(label) <= 63 and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+            for label in normalized.split(".")
+        ):
+            raise ValueError
+except ValueError:
+    print("Error: IP, DNS, puerto, protocolo o red VPN no válido.", file=sys.stderr)
+    raise SystemExit(1)
+PY
+
+SOURCE_EXPORTS="$APP_ROOT/lab/openvpn/exports"
+if [ -d "$SOURCE_EXPORTS" ] && find "$SOURCE_EXPORTS" -mindepth 1 -type f ! -name .gitkeep -print -quit | grep -q .; then
+  fail 'el laboratorio ya tiene perfiles o configuración. Esta instalación no migra datos existentes; no se ha tocado nada.'
+fi
+
+DATA_ROOT=/var/lib/openvpn-manager/lab
+EXPORTS_DIR=$DATA_ROOT/exports
+CONFIG_DIR=/etc/openvpn-manager
+CONFIG_FILE=$CONFIG_DIR/lab.env
+for protected_path in /var/lib/openvpn-manager "$DATA_ROOT" "$EXPORTS_DIR"; do
+  [ ! -L "$protected_path" ] || fail "ruta de datos no segura: $protected_path"
+done
+if [ -d "$EXPORTS_DIR" ] && find "$EXPORTS_DIR" -mindepth 1 ! -name .gitkeep -print -quit | grep -q .; then
+  fail "ya hay datos en $EXPORTS_DIR; no se ha modificado nada."
+fi
+[ ! -e "$CONFIG_FILE" ] || fail 'ya existe /etc/openvpn-manager/lab.env; usa el procedimiento de actualización, no el instalador inicial.'
+
+getent group openvpn-manager >/dev/null || groupadd --system openvpn-manager
+usermod -aG openvpn-manager "$APP_USER"
+install -d -o root -g root -m 0755 "$CONFIG_DIR" /var/lib/openvpn-manager "$DATA_ROOT"
+APP_GROUP=$(id -gn "$APP_USER")
+install -d -o "$APP_USER" -g "$APP_GROUP" -m 0750 "$APP_DATA_DIR"
+install -d -o root -g openvpn-manager -m 2770 "$EXPORTS_DIR"
+
+umask 077
+CONFIG_TMP=$(mktemp "$CONFIG_DIR/.lab.env.XXXXXX")
+trap 'rm -f "$CONFIG_TMP"' EXIT HUP INT TERM
+cat > "$CONFIG_TMP" <<EOF
+OPENVPN_MANAGER_RUNTIME_UID=$APP_UID
+OPENVPN_LAB_BIND_ADDRESS=$BIND_ADDRESS
+OPENVPN_LAB_REMOTE_HOST=$REMOTE_HOST
+OPENVPN_LAB_HOST_UID=$APP_UID
+OPENVPN_LAB_HOST_GID=$APP_GID
+OPENVPN_LAB_PORT=$PORT
+OPENVPN_LAB_PROTOCOL=$PROTOCOL
+OPENVPN_LAB_NETWORK=$VPN_NETWORK
+OPENVPN_LAB_EXPORTS_DIR=$EXPORTS_DIR
+EOF
+chown root:root "$CONFIG_TMP"
+chmod 0600 "$CONFIG_TMP"
+mv -f "$CONFIG_TMP" "$CONFIG_FILE"
+install -o root -g root -m 0644 "$APP_ROOT/deploy/openvpn-manager-lab-compose.yaml" "$CONFIG_DIR/lab-compose.yaml"
+install -o root -g root -m 0755 "$APP_ROOT/scripts/openvpn-manager-lab-reconfigure.py" /usr/local/libexec/openvpn-manager-lab-reconfigure
+install -o root -g root -m 0644 "$APP_ROOT/deploy/systemd/openvpn-manager-lab-reconfigure.service" /etc/systemd/system/openvpn-manager-lab-reconfigure.service
+install -o root -g root -m 0755 "$APP_ROOT/deploy/scripts/openvpn-manager-lab-wait-address" /usr/local/libexec/openvpn-manager-lab-wait-address
+install -o root -g root -m 0644 "$APP_ROOT/deploy/systemd/openvpn-manager-lab.service" /etc/systemd/system/openvpn-manager-lab.service
+install -o root -g root -m 0644 "$APP_ROOT/deploy/tmpfiles.d/openvpn-manager-lab.conf" /etc/tmpfiles.d/openvpn-manager-lab.conf
+install -o root -g root -m 0755 "$APP_ROOT/deploy/scripts/openvpn-manager-container-status" /usr/local/sbin/openvpn-manager-container-status
+install -o root -g root -m 0440 "$APP_ROOT/deploy/sudoers.d/openvpn-manager-lab" /etc/sudoers.d/openvpn-manager-lab
+
+DROPIN_DIR="/etc/systemd/system/$APP_UNIT.d"
+install -d -o root -g root -m 0755 "$DROPIN_DIR"
+cat > "$DROPIN_DIR/20-openvpn-manager-lab.conf" <<EOF
+[Service]
+SupplementaryGroups=openvpn-manager
+Environment=OPENVPN_MANAGER_DB_PATH=$APP_DB_PATH
+Environment=OPENVPN_LAB_EXPORTS_DIR=$EXPORTS_DIR
+Environment=OPENVPN_LAB_CONTROL_SOCKET=$EXPORTS_DIR/control.sock
+EOF
+chmod 0644 "$DROPIN_DIR/20-openvpn-manager-lab.conf"
+
+visudo -c -f /etc/sudoers.d/openvpn-manager-lab >/dev/null || fail 'la regla sudoers no pasó la validación.'
+systemd-tmpfiles --create /etc/tmpfiles.d/openvpn-manager-lab.conf
+systemctl daemon-reload
+docker volume inspect openvpn-manager-lab-pki >/dev/null 2>&1 || docker volume create openvpn-manager-lab-pki >/dev/null
+
+docker compose --project-directory "$APP_ROOT/lab/openvpn" --env-file "$CONFIG_FILE" --profile lab -f "$APP_ROOT/lab/openvpn/compose.yaml" build
+docker compose --project-name openvpn --project-directory "$DATA_ROOT" --env-file "$CONFIG_FILE" --profile lab -f "$CONFIG_DIR/lab-compose.yaml" up -d --wait --wait-timeout 120
+
+systemctl enable --now openvpn-manager-lab.service
+systemctl enable --now "$APP_UNIT"
+
+if [ "$APP_UNIT" = "openvpn-manager-test.service" ]; then
+  command -v nginx >/dev/null || fail 'nginx is not installed.'
+  [ -f "$APP_ROOT/deploy/nginx/openvpn-manager-test.conf" ] || fail 'test nginx config is missing.'
+  [ -f /var/www/openvpn-manager-test/index.html ] || fail 'test frontend is not installed.'
+  install -o root -g root -m 0644 "$APP_ROOT/deploy/nginx/openvpn-manager-test.conf" /etc/nginx/sites-available/openvpn-manager-test.conf
+  NGINX_AVAILABLE=/etc/nginx/sites-available/openvpn-manager-test.conf
+  NGINX_ENABLED=/etc/nginx/sites-enabled/openvpn-manager-test.conf
+  if [ -e "$NGINX_ENABLED" ] || [ -L "$NGINX_ENABLED" ]; then
+    [ -L "$NGINX_ENABLED" ] && [ "$(readlink -f "$NGINX_ENABLED")" = "$NGINX_AVAILABLE" ] || fail 'test nginx site points elsewhere.'
+  else
+    ln -s "$NGINX_AVAILABLE" "$NGINX_ENABLED"
+  fi
+  NGINX_DEFAULT=/etc/nginx/sites-enabled/default
+  if [ -L "$NGINX_DEFAULT" ]; then
+    [ "$(readlink -f "$NGINX_DEFAULT")" = /etc/nginx/sites-available/default ] || fail 'nginx default site points to an unexpected path.'
+    rm -f "$NGINX_DEFAULT"
+  elif [ -e "$NGINX_DEFAULT" ]; then
+    fail 'nginx default site is not a symlink; it was not changed.'
+  fi
+  nginx -t
+  systemctl reload nginx
+fi
+printf '%s\n' 'Puente instalado. El listener queda en los valores iniciales indicados; las siguientes aplicaciones usan la reconfiguración con reversión automática.'
