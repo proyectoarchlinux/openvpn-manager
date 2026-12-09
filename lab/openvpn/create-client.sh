@@ -52,6 +52,46 @@ export EASYRSA_PKI="$pki"
 export EASYRSA_BATCH=1
 export EASYRSA_REQ_CN="$name"
 
+validity_mode=${OPENVPN_LAB_CERT_VALIDITY_MODE:-days}
+validity_days=${OPENVPN_LAB_CERT_VALIDITY_DAYS:-365}
+case "$validity_mode" in
+    days)
+        case "$validity_days" in
+            ''|*[!0-9]*) echo "La duración del certificado debe ser un número de días." >&2; exit 4 ;;
+        esac
+        if [ "$validity_days" -lt 1 ] || [ "$validity_days" -gt 36500 ]; then
+            echo "La duración debe estar entre 1 y 36.500 días." >&2
+            exit 4
+        fi
+        ;;
+    indefinite) ;;
+    *) echo "La caducidad del certificado no es válida." >&2; exit 4 ;;
+esac
+
+ca_end_date=$(openssl x509 -in "$pki/ca.crt" -noout -enddate | sed 's/^notAfter=//')
+ca_end_epoch=$(date -u -d "$ca_end_date" +%s) || {
+    echo "No se pudo calcular la caducidad de la autoridad certificadora." >&2
+    exit 4
+}
+now_epoch=$(date -u +%s)
+remaining_seconds=$((ca_end_epoch - now_epoch))
+if [ "$remaining_seconds" -le 0 ]; then
+    echo "La autoridad certificadora ya ha caducado." >&2
+    exit 4
+fi
+ca_remaining_days=$((remaining_seconds / 86400))
+if [ "$ca_remaining_days" -lt 1 ]; then
+    echo "La autoridad certificadora vence en menos de un día; no se puede emitir un certificado válido." >&2
+    exit 4
+fi
+if [ "$validity_mode" = "indefinite" ]; then
+    validity_days=$ca_remaining_days
+elif [ "$validity_days" -gt "$ca_remaining_days" ]; then
+    echo "La duración solicitada supera la vigencia restante de la autoridad certificadora." >&2
+    exit 4
+fi
+export EASYRSA_CERT_EXPIRE="$validity_days"
+
 if [ ! -s "$pki/issued/$name.crt" ]; then
     "$EASYRSA_BIN" build-client-full "$name" nopass
 fi

@@ -1153,12 +1153,13 @@ h1, h2, h3, p { margin: 0; }
 
 .config-advanced-field select,
 .admin-users-page select,
-.audit-filters select {
+.audit-filters select,
+.client-field select {
   appearance: none;
   padding-right: 2.7rem;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m3 6 5 5 5-5' stroke='%23a9bcc7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 0.9rem center;
+  background-position: right 1rem center;
   background-size: 0.75rem 0.75rem;
 }
 
@@ -1284,3 +1285,308 @@ h1, h2, h3, p { margin: 0; }
 .portal-tls-setup-next { display:flex; align-items:center; justify-content:space-between; gap:1.25rem; margin-top:1.25rem; padding:1rem 1.1rem; border:1px solid #2b3d49; border-radius:.85rem; background:#101821; }
 .portal-tls-setup-next p { margin:.35rem 0 0; color:#92aabd; font-size:.84rem; line-height:1.6; }
 @media (max-width:640px) { .first-run-screen { padding:1rem; } .first-run-steps { grid-template-columns:1fr; gap:.5rem; } .portal-tls-setup-next { align-items:stretch; flex-direction:column; } .portal-tls-setup-next .portal-tls-submit { width:100%; } }
+.client-certificate-expiry {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(10rem, 0.75fr);
+  gap: 12px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid #273744;
+  border-radius: 8px;
+  background: rgba(15, 25, 32, .62);
+}
+.client-field select {
+  width: 100%;
+  min-width: 0;
+  height: 40px;
+  padding: 0 2.7rem 0 11px;
+  color: #e4eaf0;
+  background-color: #0c1118;
+  border: 1px solid #303b48;
+  border-radius: 7px;
+  font: inherit;
+  outline: none;
+}
+.client-field select:focus { border-color: #45bbaa; box-shadow: 0 0 0 2px rgb(69 187 170 / 12%); }
+.client-field input:disabled { opacity: .58; cursor: not-allowed; }
+.client-certificate-expiry-help {
+  grid-column: 1 / -1;
+  margin: -4px 0 0;
+  color: #82919d;
+  font-size: 9px;
+  line-height: 1.5;
+}
+.client-details .client-expiry { color: #8db4ac; }
+@media (max-width: 640px) {
+  .client-certificate-expiry { grid-template-columns: 1fr; }
+}
+/* Paleta común para las opciones y menús desplegables del portal. */
+select {
+  color-scheme: dark;
+  accent-color: #5bd1bd;
+}
+select option {
+  color: #e4edf0;
+  background-color: #111a22;
+}
+select option:checked {
+  color: #eafffa;
+  background-color: #17594f;
+}
+select option:disabled {
+  color: #788b95;
+}
+
+@supports (appearance: base-select) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+
+  select:open {
+    border-color: #5bd1bd !important;
+    box-shadow: 0 0 0 3px rgba(91, 209, 189, 0.14);
+  }
+
+  select::picker(select) {
+    box-sizing: border-box;
+    width: anchor-size(width);
+    min-width: anchor-size(width);
+    max-width: anchor-size(width);
+    margin-top: 0.35rem;
+    padding: 0.35rem;
+    overflow: auto;
+    border: 1px solid #34786f;
+    border-radius: 0.75rem;
+    color: #e4edf0;
+    background: linear-gradient(145deg, #151f27, #0d151c);
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.48);
+  }
+
+  select::picker-icon {
+    color: #78dfce;
+    transition: transform 160ms ease;
+  }
+
+  select:open::picker-icon {
+    transform: rotate(180deg);
+  }
+
+  .config-advanced-field select {
+    background-image: linear-gradient(145deg, rgba(20, 31, 40, 0.94), rgba(13, 20, 27, 0.94));
+  }
+
+  select option {
+    min-height: 2.35rem;
+    padding: 0.58rem 0.72rem;
+    border-radius: 0.45rem;
+    color: #dce8ec;
+    background: transparent;
+  }
+
+  select option:hover,
+  select option:focus,
+  select option:checked {
+    color: #c8fff3;
+    background: rgba(91, 209, 189, 0.16);
+  }
+
+  select option::checkmark {
+    color: #5bd1bd;
+  }
+}
+
+/* Confirmaciones integradas con el mismo desenfoque que los detalles en vivo. */
+.confirm-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: rgba(3, 8, 12, 0.76);
+  backdrop-filter: blur(6px);
+  animation: confirm-backdrop-in 150ms ease-out;
+}
+
+.confirm-dialog {
+  width: min(500px, 100%);
+  max-height: min(80vh, 720px);
+  overflow: auto;
+  padding: 1.45rem;
+  border: 1px solid #2a3a45;
+  border-radius: 1rem;
+  color: #edf5f8;
+  background: linear-gradient(145deg, #141f27, #0e161d);
+  box-shadow: 0 24px 80px rgba(0, 0, 0, 0.5);
+  animation: confirm-dialog-in 180ms ease-out;
+}
+
+.confirm-dialog-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #72dcca;
+  font-size: 0.66rem;
+  font-weight: 750;
+  letter-spacing: 0.13em;
+}
+
+.confirm-dialog h2 {
+  margin: 0.55rem 0 0;
+  color: #edf5f8;
+  font-size: 1.25rem;
+  line-height: 1.3;
+}
+
+.confirm-dialog p {
+  margin: 0.8rem 0 0;
+  color: #a7bac5;
+  font-size: 0.88rem;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.confirm-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  margin-top: 1.4rem;
+}
+
+.confirm-dialog-actions button {
+  min-height: 2.55rem;
+  padding: 0.55rem 0.9rem;
+  border: 1px solid #31544e;
+  border-radius: 0.65rem;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+
+.confirm-dialog-actions button:hover {
+  transform: translateY(-1px);
+}
+
+.confirm-dialog-cancel {
+  color: #bdd0d9;
+  background: #111a22;
+  border-color: #30414b !important;
+}
+
+.confirm-dialog-cancel:hover {
+  background: #18252e;
+}
+
+.confirm-dialog-confirm {
+  color: #06231e;
+  background: #5bd1bd;
+  border-color: transparent !important;
+}
+
+.confirm-dialog-confirm:hover {
+  background: #75e0cf;
+}
+
+.confirm-dialog.is-warning .confirm-dialog-confirm {
+  color: #f6e5bb;
+  background: #55421d;
+  border-color: #80652c !important;
+}
+
+.confirm-dialog.is-warning .confirm-dialog-confirm:hover {
+  background: #665027;
+}
+
+.confirm-dialog.is-danger .confirm-dialog-kicker {
+  color: #ff9a91;
+}
+
+.confirm-dialog.is-danger .confirm-dialog-confirm {
+  color: #ffe9e6;
+  background: #6a2c2d;
+  border-color: #8c4242 !important;
+}
+
+.confirm-dialog.is-danger .confirm-dialog-confirm:hover {
+  background: #813638;
+}
+
+.confirm-dialog-actions button:focus-visible {
+  outline: 2px solid #5bd1bd;
+  outline-offset: 3px;
+}
+
+@keyframes confirm-backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes confirm-dialog-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.985); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@media (max-width: 600px) {
+  .confirm-dialog { padding: 1.15rem; }
+  .confirm-dialog-actions { display: grid; grid-template-columns: 1fr 1fr; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .confirm-dialog-backdrop,
+  .confirm-dialog { animation: none; }
+  .confirm-dialog-actions button { transition: none; }
+}
+
+@supports (appearance: base-select) {
+  select,
+  .config-advanced-field select,
+  .admin-users-page select,
+  .audit-filters select,
+  .client-field select {
+    appearance: base-select !important;
+  }
+
+  .admin-users-page select,
+  .audit-filters select,
+  .client-field select {
+    background-image: none;
+  }
+
+  .config-advanced-field select {
+    background-image: linear-gradient(145deg, rgba(20, 31, 40, 0.94), rgba(13, 20, 27, 0.94));
+  }
+}
+
+/* Flecha SVG anterior, recuperada para todos los desplegables. */
+select {
+  padding-right: 2.7rem !important;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m3 6 5 5 5-5' stroke='%23a9bcc7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") !important;
+  background-repeat: no-repeat !important;
+  background-position: right 1rem center !important;
+  background-size: 0.75rem 0.75rem !important;
+}
+
+.config-advanced-field select {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m3 6 5 5 5-5' stroke='%23a9bcc7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"), linear-gradient(145deg, rgba(20, 31, 40, 0.94), rgba(13, 20, 27, 0.94)) !important;
+  background-repeat: no-repeat, no-repeat !important;
+  background-position: right 1rem center, center !important;
+  background-size: 0.75rem 0.75rem, 100% 100% !important;
+}
+
+@supports (appearance: base-select) {
+  select {
+    display: flex;
+    align-items: center;
+    box-sizing: border-box;
+    line-height: 1.35;
+  }
+
+  select::picker-icon {
+    display: none;
+    content: none;
+  }
+}

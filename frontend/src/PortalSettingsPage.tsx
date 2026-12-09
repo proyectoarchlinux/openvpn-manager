@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './PortalSettingsPage.css'
+import { useConfirm } from './ConfirmDialog'
 
 type CertificateInfo = {
   subject: string
@@ -28,6 +29,7 @@ function errorText(payload: ApiError, fallback: string) {
 }
 
 export default function PortalSettingsPage({ csrfToken, setupMode = false, onSetupComplete }: { csrfToken: string; setupMode?: boolean; onSetupComplete?: () => void }) {
+  const confirm = useConfirm();
   const [status, setStatus] = useState<TlsStatus | null>(null)
   const [certificatePem, setCertificatePem] = useState('')
   const [privateKeyPem, setPrivateKeyPem] = useState('')
@@ -81,7 +83,7 @@ export default function PortalSettingsPage({ csrfToken, setupMode = false, onSet
       setError('Añade el certificado y su clave privada antes de continuar.')
       return
     }
-    const accepted = window.confirm('Se reemplazará el certificado HTTPS activo y Nginx se recargará. Si la comprobación falla, el sistema restaurará automáticamente la copia anterior. ¿Quieres continuar?')
+    const accepted = await confirm('Se reemplazará el certificado HTTPS activo y Nginx se recargará. Si la comprobación falla, el sistema restaurará automáticamente la copia anterior. ¿Quieres continuar?', { title: 'Reemplazar certificado HTTPS', confirmLabel: 'Reemplazar certificado', tone: 'warning' })
     if (!accepted) return
 
     setSaving(true)

@@ -56,6 +56,8 @@ class ClientCreate(BaseModel):
     use_password_auth: bool = False
     username: str | None = Field(default=None, max_length=64)
     password: SecretStr | None = Field(default=None, repr=False)
+    certificate_validity_mode: Literal["days", "indefinite"] = "days"
+    certificate_validity_days: int = Field(default=365, ge=1, le=36500)
 
 
 class PortalTlsUpdate(BaseModel):
@@ -71,6 +73,9 @@ class ClientRecord(BaseModel):
     created_at: datetime
     username_auth_enabled: bool = False
     username: str | None = None
+    certificate_validity_mode: Literal["days", "indefinite"] | None = None
+    certificate_validity_days: int | None = None
+    certificate_expires_at: datetime | None = None
 
 
 class ClientEventRecord(BaseModel):
@@ -414,6 +419,17 @@ def initialize_database() -> None:
                 """
             )
 
+            credential_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(client_credentials)")
+            }
+            for column, definition in (
+                ("validity_mode", "TEXT"),
+                ("validity_days", "INTEGER"),
+                ("expires_at", "TEXT"),
+            ):
+                if column not in credential_columns:
+                    connection.execute(f"ALTER TABLE client_credentials ADD COLUMN {column} {definition}")
+
             connection.execute(
                 """
                 CREATE TABLE IF NOT EXISTS client_credential_events (
@@ -475,7 +491,11 @@ def initialize_database() -> None:
 
 
 def client_from_row(row: sqlite3.Row) -> ClientRecord:
-    username = row["auth_username"] if "auth_username" in row.keys() else None
+    keys = row.keys()
+    username = row["auth_username"] if "auth_username" in keys else None
+    validity_mode = row["certificate_validity_mode"] if "certificate_validity_mode" in keys else None
+    validity_days = row["certificate_validity_days"] if "certificate_validity_days" in keys else None
+    expires_at = row["certificate_expires_at"] if "certificate_expires_at" in keys else None
     return ClientRecord(
         id=UUID(row["id"]),
         name=row["name"],
@@ -484,6 +504,9 @@ def client_from_row(row: sqlite3.Row) -> ClientRecord:
         created_at=datetime.fromisoformat(row["created_at"]),
         username_auth_enabled=username is not None,
         username=username,
+        certificate_validity_mode=validity_mode,
+        certificate_validity_days=validity_days,
+        certificate_expires_at=datetime.fromisoformat(expires_at) if expires_at else None,
     )
 
 
@@ -532,9 +555,13 @@ def list_clients(user: dict = Depends(current_user)) -> list[ClientRecord]:
         rows = connection.execute(
             """
             SELECT c.id, c.name, c.state, c.mode, c.created_at,
-                   a.username AS auth_username
+                   a.username AS auth_username,
+                   cc.validity_mode AS certificate_validity_mode,
+                   cc.validity_days AS certificate_validity_days,
+                   cc.expires_at AS certificate_expires_at
             FROM clients AS c
             LEFT JOIN client_login_auth AS a ON a.client_id = c.id
+            LEFT JOIN client_credentials AS cc ON cc.client_id = c.id
             ORDER BY c.created_at DESC, c.id ASC
             """
         ).fetchall()
@@ -633,7 +660,7 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
     )
     actor = str(user.get("username") or user.get("id") or "admin")
     try:
-        issue_lab_client(
+        issue_result = issue_lab_client(
             client.id,
             config.public_host,
             dns_servers=config.dns_servers,
@@ -646,11 +673,26 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
             connect_timeout=config.connect_timeout,
             connect_retry_interval=config.connect_retry_interval,
             connect_retry_max=config.connect_retry_max,
+            certificate_validity_mode=payload.certificate_validity_mode,
+            certificate_validity_days=payload.certificate_validity_days,
         )
     except LabControlUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except LabControlError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
+
+    expires_at_value = issue_result.get("certificate_expires_at")
+    if not isinstance(expires_at_value, str):
+        raise HTTPException(status_code=502, detail="El servicio OpenVPN no devolvió la fecha de caducidad del certificado.")
+    try:
+        expires_at = datetime.fromisoformat(expires_at_value)
+    except ValueError as error:
+        raise HTTPException(status_code=502, detail="El servicio OpenVPN devolvió una fecha de caducidad no válida.") from error
+    client = client.model_copy(update={
+        "certificate_validity_mode": payload.certificate_validity_mode,
+        "certificate_validity_days": payload.certificate_validity_days if payload.certificate_validity_mode == "days" else None,
+        "certificate_expires_at": expires_at,
+    })
 
     common_name = common_name_for(client.id)
     try:
@@ -665,8 +707,15 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
                     (str(client.id), "client.registered", actor, client.created_at.isoformat()),
                 )
                 connection.execute(
-                    "INSERT INTO client_credentials (client_id, common_name, status, issued_at) VALUES (?, ?, 'active', ?)",
-                    (str(client.id), common_name, client.created_at.isoformat()),
+                    "INSERT INTO client_credentials (client_id, common_name, status, issued_at, validity_mode, validity_days, expires_at) VALUES (?, ?, 'active', ?, ?, ?, ?)",
+                    (
+                        str(client.id),
+                        common_name,
+                        client.created_at.isoformat(),
+                        client.certificate_validity_mode,
+                        client.certificate_validity_days,
+                        client.certificate_expires_at.isoformat() if client.certificate_expires_at else None,
+                    ),
                 )
                 connection.execute(
                     "INSERT INTO client_credential_events (client_id, client_name, event_type, actor, created_at) VALUES (?, ?, 'client.profile_issued', ?, ?)",
@@ -700,9 +749,13 @@ def get_client(client_id: UUID, user: dict = Depends(current_user)) -> ClientRec
         row = connection.execute(
             """
             SELECT c.id, c.name, c.state, c.mode, c.created_at,
-                   a.username AS auth_username
+                   a.username AS auth_username,
+                   cc.validity_mode AS certificate_validity_mode,
+                   cc.validity_days AS certificate_validity_days,
+                   cc.expires_at AS certificate_expires_at
             FROM clients AS c
             LEFT JOIN client_login_auth AS a ON a.client_id = c.id
+            LEFT JOIN client_credentials AS cc ON cc.client_id = c.id
             WHERE c.id = ?
             """,
             (str(client_id),),
@@ -792,9 +845,13 @@ def update_client_credentials(
             updated_row = connection.execute(
                 """
                 SELECT c.id, c.name, c.state, c.mode, c.created_at,
-                       a.username AS auth_username
+                       a.username AS auth_username,
+                   cc.validity_mode AS certificate_validity_mode,
+                   cc.validity_days AS certificate_validity_days,
+                   cc.expires_at AS certificate_expires_at
                 FROM clients AS c
                 LEFT JOIN client_login_auth AS a ON a.client_id = c.id
+            LEFT JOIN client_credentials AS cc ON cc.client_id = c.id
                 WHERE c.id = ?
                 """,
                 (str(client_id),),

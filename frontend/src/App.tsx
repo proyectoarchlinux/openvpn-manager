@@ -7,6 +7,7 @@ import AuditPage from './AuditPage';
 import ServerRuntimePage from './ServerRuntimePage';
 import PortalSettingsPage from './PortalSettingsPage';
 import LoginPage, { type PortalSession } from './LoginPage';
+import { useConfirm } from './ConfirmDialog';
 
 type ApiState = 'checking' | 'online' | 'offline';
 type Page = 'overview' | 'clients' | 'server' | 'users' | 'audit' | 'settings';
@@ -19,6 +20,9 @@ type ClientRecord = {
   created_at: string;
   username_auth_enabled: boolean;
   username: string | null;
+  certificate_validity_mode: 'days' | 'indefinite' | null;
+  certificate_validity_days: number | null;
+  certificate_expires_at: string | null;
 };
 
 type ClientEventRecord = {
@@ -104,6 +108,7 @@ function FirstRunSteps({ currentStep }: { currentStep: 2 | 3 }) {
 }
 
 function App() {
+  const confirm = useConfirm();
   const [apiState, setApiState] = useState<ApiState>('checking');
   const [page, setPage] = useState<Page>(pageFromHash);
   const [authStatus, setAuthStatus] = useState<'loading' | 'checking_setup' | 'login' | 'setup' | 'onboarding_vpn' | 'onboarding_https' | 'ready'>('loading');
@@ -113,6 +118,8 @@ function App() {
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [clientLoadState, setClientLoadState] = useState<ClientLoadState>('idle');
   const [clientName, setClientName] = useState('');
+  const [certificateValidityMode, setCertificateValidityMode] = useState<'days' | 'indefinite'>('days');
+  const [certificateValidityDays, setCertificateValidityDays] = useState('365');
   const [passwordAuthEnabled, setPasswordAuthEnabled] = useState(false);
   const [authUsername, setAuthUsername] = useState('');
   const [authPassword, setAuthPassword] = useState('');
@@ -327,6 +334,11 @@ function App() {
       setClientError('Escribe un nombre para continuar.');
       return;
     }
+    const certificateDays = Number(certificateValidityDays);
+    if (certificateValidityMode === 'days' && (!Number.isInteger(certificateDays) || certificateDays < 1 || certificateDays > 36500)) {
+      setClientError('La duración debe estar entre 1 y 36.500 días.');
+      return;
+    }
     const usePasswordAuth = passwordAuthEnabled || serverRequiresClientPassword;
 
     setIsSaving(true);
@@ -342,6 +354,8 @@ function App() {
         },
         body: JSON.stringify({
           name,
+          certificate_validity_mode: certificateValidityMode,
+          certificate_validity_days: certificateValidityMode === 'days' ? certificateDays : 365,
           use_password_auth: usePasswordAuth,
           ...(usePasswordAuth ? { username: authUsername.trim(), password: authPassword } : {}),
         }),
@@ -389,10 +403,10 @@ function App() {
   }, [authStatus]);
 
   async function handleDeleteClient(client: ClientRecord) {
-    const confirmed = window.confirm(
+    const confirmed = await confirm(
       '¿Eliminar el registro del cliente "' +
         client.name +
-        '"? Se conservará su historial de auditoría. Se revocará el certificado, se retirará el perfil descargable y se desconectará la sesión activa si la hubiera.',
+        '"? Se conservará su historial de auditoría. Se revocará el certificado, se retirará el perfil descargable y se desconectará la sesión activa si la hubiera.', { title: 'Eliminar cliente y revocar certificado', confirmLabel: 'Revocar y eliminar', tone: 'danger' }
     );
     if (!confirmed) return;
 
@@ -619,6 +633,39 @@ function App() {
                     {isSaving ? 'Guardando…' : 'Crear perfil .ovpn'}
                   </button>
                 </form>
+                <div className="client-certificate-expiry">
+                  <div className="client-field">
+                    <label htmlFor="client-certificate-validity">Caducidad del certificado</label>
+                    <select
+                      id="client-certificate-validity"
+                      value={certificateValidityMode}
+                      disabled={isSaving || clientConfigLoading || currentUser.role === 'viewer'}
+                      onChange={(event) => setCertificateValidityMode(event.target.value as 'days' | 'indefinite')}
+                    >
+                      <option value="days">Duración en días</option>
+                      <option value="indefinite">Sin caducidad individual</option>
+                    </select>
+                  </div>
+                  <div className="client-field">
+                    <label htmlFor="client-certificate-days">Duración (días)</label>
+                    <input
+                      id="client-certificate-days"
+                      type="number"
+                      min={1}
+                      max={36500}
+                      step={1}
+                      value={certificateValidityDays}
+                      disabled={certificateValidityMode === 'indefinite' || isSaving || clientConfigLoading || currentUser.role === 'viewer'}
+                      onChange={(event) => setCertificateValidityDays(event.target.value)}
+                      required={certificateValidityMode === 'days'}
+                    />
+                  </div>
+                  <p className="client-certificate-expiry-help">
+                    {certificateValidityMode === 'indefinite'
+                      ? 'No tendrá una caducidad individual; seguirá siendo válido hasta que caduque la autoridad certificadora (CA).'
+                      : 'El certificado caducará tras estos días. La duración no puede superar la vigencia restante de la CA.'}
+                  </p>
+                </div>
                 <div className="client-auth-option">
                   <label>
                     <input
@@ -707,6 +754,13 @@ function App() {
                             Registrado {formatDate(client.created_at)} · ID {client.id.slice(0, 8)}
                             {client.username_auth_enabled ? ' · Usuario: ' + client.username : ''}
                           </span>
+                          <span className="client-expiry">
+                            {client.certificate_expires_at
+                              ? client.certificate_validity_mode === 'indefinite'
+                                ? 'Sin caducidad individual · hasta ' + formatDate(client.certificate_expires_at)
+                                : 'Caduca ' + formatDate(client.certificate_expires_at)
+                              : 'Caducidad no registrada'}
+                          </span>
                         </div>
                         <span className="client-state">
                           {client.username_auth_enabled ? 'Certificado + usuario' : 'Registro local'}
@@ -787,6 +841,13 @@ function App() {
                     <div><dt>Estado</dt><dd>{clientProfilePreview?.certificate_status === 'active' ? 'Perfil VPN activo' : clientProfilePreview?.certificate_status === 'revoked' ? 'Certificado revocado' : 'Sin certificado activo'}</dd></div>
                     <div><dt>Tipo</dt><dd>Cliente VPN</dd></div>
                     <div><dt>Alta</dt><dd>{formatDate(clientDetail.created_at)}</dd></div>
+                    <div><dt>Caducidad del certificado</dt><dd>
+                      {clientDetail.certificate_expires_at
+                        ? clientDetail.certificate_validity_mode === 'indefinite'
+                          ? 'Sin caducidad individual · hasta ' + formatDate(clientDetail.certificate_expires_at)
+                          : formatDate(clientDetail.certificate_expires_at)
+                        : 'No registrada para este certificado'}
+                    </dd></div>
                     <div><dt>Identificador</dt><dd>{clientDetail.id}</dd></div>
                   </dl>
                   <section className="client-credentials-card" aria-label="Credenciales de acceso VPN">

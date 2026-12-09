@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import './ServerConfigPage.css';
+import { useConfirm } from './ConfirmDialog';
 
 type AuthenticationMode = 'certificate_only' | 'certificate_and_password';
 type TlsMinimum = '1.2' | '1.3';
@@ -124,6 +125,7 @@ function toServerConfig(draft: Draft): ServerConfig {
 type Props = { csrfToken: string; canEdit: boolean; embedded?: boolean; setupMode?: boolean; onSetupComplete?: () => void };
 
 export default function ServerConfigPage({ csrfToken, canEdit, embedded = false, setupMode = false, onSetupComplete }: Props) {
+  const confirm = useConfirm();
   const [draft, setDraft] = useState<Draft>(initialDraft);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -230,13 +232,13 @@ export default function ServerConfigPage({ csrfToken, canEdit, embedded = false,
   async function applyConfiguration() {
     const confirmDisconnect = (runtime?.active_clients ?? 0) > 0;
     const applyWillRestart = listenerWillChange;
-    if ((confirmDisconnect || applyWillRestart) && !window.confirm(
+    if ((confirmDisconnect || applyWillRestart) && !await confirm(
       setupMode
         ? 'Se aplicará la configuración inicial de OpenVPN. Si cambia el puerto, protocolo o red, el servicio se recreará y las conexiones activas deberán reconectarse. ¿Continuar?'
         : applyWillRestart
           ? 'Se recreará el OpenVPN de pruebas para aplicar el puerto, protocolo y red. Las conexiones activas se cortarán y deberán reconectarse. Los perfiles .ovpn ya emitidos no se actualizan automáticamente y pueden conservar valores anteriores. La VPN doméstica UDP 1194 y el portal web no se modifican. ¿Continuar?'
           : 'Hay clientes conectados. Aplicar esta política cortará temporalmente esas sesiones para aplicar DNS y rutas. ¿Continuar?'
-    )) return;
+    , { title: 'Aplicar configuración de OpenVPN', confirmLabel: 'Aplicar configuración', tone: 'warning' })) return;
     setApplying(true);
     setError('');
     setNotice('');

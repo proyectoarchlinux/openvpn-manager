@@ -2,6 +2,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { PortalUser } from './LoginPage';
+import { useConfirm } from './ConfirmDialog';
 
 type ManagedUser = PortalUser & { is_active: boolean; created_at: string };
 type Props = { csrfToken: string; currentUser: PortalUser };
@@ -11,6 +12,7 @@ async function readError(response: Response, fallback: string) {
 }
 
 export default function AdminUsersPage({ csrfToken, currentUser }: Props) {
+  const confirm = useConfirm();
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -43,8 +45,8 @@ export default function AdminUsersPage({ csrfToken, currentUser }: Props) {
   }
 
   async function deleteUser(user: ManagedUser) {
-    const confirmed = window.confirm(
-      '¿Eliminar la cuenta "' + user.username + '"? Se cerrarán sus sesiones activas. La cuenta no podrá iniciar sesión y esta acción no se puede deshacer.',
+    const confirmed = await confirm(
+      '¿Eliminar la cuenta "' + user.username + '"? Se cerrarán sus sesiones activas. La cuenta no podrá iniciar sesión y esta acción no se puede deshacer.', { title: 'Eliminar cuenta', confirmLabel: 'Eliminar cuenta', tone: 'danger' }
     );
     if (!confirmed) return;
 
@@ -76,7 +78,7 @@ export default function AdminUsersPage({ csrfToken, currentUser }: Props) {
   async function createUser(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setError(''); setNotice(''); setBusy(true);
     try {
-      if (!window.confirm(`¿Crear la cuenta ${username.trim()} con el rol ${role}?`)) return;
+      if (!await confirm(`¿Crear la cuenta ${username.trim()} con el rol ${role}?`, { title: 'Crear cuenta', confirmLabel: 'Crear cuenta' })) return;
       const response = await fetch('/api/admin/users', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken },
@@ -93,7 +95,7 @@ export default function AdminUsersPage({ csrfToken, currentUser }: Props) {
   async function savePassword(user: ManagedUser) {
     const value = passwords[user.id] || '';
     if (value.length < 12) { setError('La contraseña nueva debe tener al menos 12 caracteres.'); return; }
-    if (!window.confirm(`¿Cambiar la contraseña de ${user.username}? Se cerrarán sus sesiones activas.`)) return;
+    if (!await confirm(`¿Cambiar la contraseña de ${user.username}? Se cerrarán sus sesiones activas.`, { title: 'Cambiar contraseña', confirmLabel: 'Cambiar contraseña', tone: 'warning' })) return;
     try { await changeUser(user, { password: value }); setPasswords((current) => ({ ...current, [user.id]: '' })); setNotice(`Contraseña cambiada para ${user.username}.`); }
     catch (reason) { setError(reason instanceof Error ? reason.message : 'No se pudo cambiar la contraseña.'); }
   }
@@ -119,10 +121,10 @@ export default function AdminUsersPage({ csrfToken, currentUser }: Props) {
         <div className="admin-user-list">{users.map((user) => (
           <article className="admin-user-row" key={user.id}>
             <div className="admin-user-identity"><strong>{user.username}</strong><span>{user.username === currentUser.username ? 'Tu sesión' : `Creado ${new Date(user.created_at).toLocaleDateString('es-ES')}`}</span></div>
-            <label className="compact-field">Rol<select value={user.role} onChange={(event) => { const nextRole = event.target.value as PortalUser['role']; if (nextRole === 'admin' && !window.confirm(`¿Dar permisos de administrador a ${user.username}?`)) return; changeUser(user, { role: nextRole }).catch((reason) => setError(reason.message)); }}><option value="admin">Administrador</option><option value="operator">Operador</option><option value="viewer">Solo lectura</option></select></label>
+            <label className="compact-field">Rol<select value={user.role} onChange={async (event) => { const nextRole = event.target.value as PortalUser['role']; if (nextRole === 'admin' && !await confirm(`¿Dar permisos de administrador a ${user.username}?`, { title: 'Conceder rol de administrador', confirmLabel: 'Conceder permisos', tone: 'warning' })) return; changeUser(user, { role: nextRole }).catch((reason) => setError(reason.message)); }}><option value="admin">Administrador</option><option value="operator">Operador</option><option value="viewer">Solo lectura</option></select></label>
             <span className={user.is_active ? 'user-status active' : 'user-status'}>{user.is_active ? 'Activo' : 'Desactivado'}</span>
             <div className="admin-user-actions">
-              <button type="button" className="secondary-button" disabled={user.username === currentUser.username || busy} title={user.username === currentUser.username ? 'No puedes desactivar tu propia cuenta.' : undefined} onClick={() => { if (user.username === currentUser.username) return; if (!window.confirm((user.is_active ? 'Desactivar' : 'Activar') + ' la cuenta ' + user.username + '?')) return; changeUser(user, { is_active: !user.is_active }).catch((reason) => setError(reason instanceof Error ? reason.message : 'No se pudo actualizar la cuenta.')); }}>
+              <button type="button" className="secondary-button" disabled={user.username === currentUser.username || busy} title={user.username === currentUser.username ? 'No puedes desactivar tu propia cuenta.' : undefined} onClick={async () => { if (user.username === currentUser.username) return; if (!await confirm((user.is_active ? 'Desactivar' : 'Activar') + ' la cuenta ' + user.username + '?', { title: 'Cambiar estado de la cuenta', confirmLabel: 'Confirmar cambio', tone: 'warning' })) return; changeUser(user, { is_active: !user.is_active }).catch((reason) => setError(reason instanceof Error ? reason.message : 'No se pudo actualizar la cuenta.')); }}>
                 {user.username === currentUser.username ? 'Cuenta actual' : user.is_active ? 'Desactivar' : 'Activar'}
               </button>
               {user.username !== currentUser.username && (

@@ -78,7 +78,8 @@ def profile_exists(client_id: UUID) -> bool:
 def _request(operation: str, client_id: UUID | None = None, remote_host: str | None = None, dns_servers: list[str] | None = None, routes: list[str] | None = None, internet_routing: str | None = None, auth_username: str | None = None, auth_password: str | None = None, confirm_disconnect: bool = False,
     tls_min_version: str | None = None, data_ciphers: list[str] | None = None,
     connect_timeout: int | None = None, connect_retry_interval: int | None = None,
-    connect_retry_max: int | None = None) -> dict[str, object]:
+    connect_retry_max: int | None = None, certificate_validity_mode: str | None = None,
+    certificate_validity_days: int | None = None) -> dict[str, object]:
     request: dict[str, object] = {"operation": operation}
     if client_id is not None:
         common_name = common_name_for(client_id)
@@ -110,6 +111,10 @@ def _request(operation: str, client_id: UUID | None = None, remote_host: str | N
         request["connect_retry_interval"] = connect_retry_interval
     if connect_retry_max is not None:
         request["connect_retry_max"] = connect_retry_max
+    if certificate_validity_mode is not None:
+        request["certificate_validity_mode"] = certificate_validity_mode
+    if certificate_validity_days is not None:
+        request["certificate_validity_days"] = certificate_validity_days
 
     response_bytes = bytearray()
     try:
@@ -176,8 +181,10 @@ def issue_client(
     connect_timeout: int = 120,
     connect_retry_interval: int = 5,
     connect_retry_max: int = 0,
-) -> None:
-    _request(
+    certificate_validity_mode: str = "days",
+    certificate_validity_days: int = 365,
+) -> dict[str, object]:
+    return _request(
         "issue",
         client_id,
         remote_host,
@@ -191,6 +198,8 @@ def issue_client(
         connect_timeout=connect_timeout,
         connect_retry_interval=connect_retry_interval,
         connect_retry_max=connect_retry_max,
+        certificate_validity_mode=certificate_validity_mode,
+        certificate_validity_days=certificate_validity_days,
     )
 
 

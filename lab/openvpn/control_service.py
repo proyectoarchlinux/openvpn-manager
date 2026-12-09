@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from datetime import datetime, timezone
 
 
 SOCKET_PATH = Path("/exports/control.sock")
@@ -22,6 +23,7 @@ SERVER_POLICY_PATH = Path("/var/lib/openvpn/manager-policy.conf")
 SERVER_POLICY_BACKUPS = Path("/var/lib/openvpn/policy-backups")
 EXPORTS_PATH = Path("/exports")
 AUTH_PATH = Path("/var/lib/openvpn/pki/client-auth")
+PKI_ISSUED_PATH = Path("/var/lib/openvpn/pki/issued")
 AUTH_HASH_ITERATIONS = 310000
 CLIENT_CREATE = "/usr/local/sbin/openvpn-lab-client-create"
 CLIENT_REVOKE = "/usr/local/sbin/openvpn-lab-client-revoke"
@@ -637,6 +639,30 @@ def validate_client_profile_options(payload: dict[str, object]) -> tuple[str, li
     return tls_min_version, data_ciphers, connect_timeout, retry_interval, retry_max
 
 
+def read_certificate_expiry(common_name: str) -> str:
+    certificate_path = PKI_ISSUED_PATH / f"{common_name}.crt"
+    try:
+        result = subprocess.run(
+            ["openssl", "x509", "-in", str(certificate_path), "-noout", "-enddate"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise RequestError("No se pudo leer la caducidad del certificado emitido.") from error
+    if result.returncode != 0:
+        raise RequestError("No se pudo leer la caducidad del certificado emitido.")
+    match = re.fullmatch(r"notAfter=(.+)", result.stdout.strip())
+    if match is None:
+        raise RequestError("OpenSSL devolvió una fecha de caducidad no reconocida.")
+    try:
+        expires_at = datetime.strptime(match.group(1), "%b %d %H:%M:%S %Y GMT").replace(tzinfo=timezone.utc)
+    except ValueError as error:
+        raise RequestError("OpenSSL devolvió una fecha de caducidad no válida.") from error
+    return expires_at.isoformat()
+
+
 def issue_profile(
     common_name: str,
     remote_host: str,
@@ -651,7 +677,9 @@ def issue_profile(
     connect_timeout: int = 120,
     connect_retry_interval: int = 5,
     connect_retry_max: int = 0,
-) -> None:
+    certificate_validity_mode: str = "days",
+    certificate_validity_days: int = 365,
+) -> str:
     profile = EXPORTS_PATH / f"{common_name}.ovpn"
     if profile.exists() or profile.is_symlink():
         raise RequestError("Ya existe un perfil para ese cliente.")
@@ -672,6 +700,9 @@ def issue_profile(
     env["OPENVPN_LAB_PORT"] = str(listener_port)
     env["OPENVPN_LAB_PROTOCOL"] = str(listener_protocol)
     env["OPENVPN_LAB_DATA_CIPHERS"] = ":".join(data_ciphers or DEFAULT_DATA_CIPHERS)
+    env["OPENVPN_LAB_CERT_VALIDITY_MODE"] = certificate_validity_mode
+    if certificate_validity_mode == "days":
+        env["OPENVPN_LAB_CERT_VALIDITY_DAYS"] = str(certificate_validity_days)
     error = run_fixed_command([CLIENT_CREATE, common_name], env)
     if error:
         raise RequestError(error)
@@ -681,6 +712,7 @@ def issue_profile(
         info = profile.lstat()
         if not stat.S_ISREG(info.st_mode):
             raise RequestError("El archivo de perfil generado no es regular.")
+        certificate_expires_at = read_certificate_expiry(common_name)
         if auth_username is not None and auth_password is not None:
             auth_record = write_client_auth(common_name, auth_username, auth_password)
 
@@ -706,6 +738,7 @@ def issue_profile(
         uid = int(os.getenv("OPENVPN_LAB_HOST_UID", "1000"))
         gid = int(os.getenv("OPENVPN_LAB_HOST_GID", "1000"))
         os.chown(profile, uid, gid)
+        return certificate_expires_at
     except Exception as error:
         profile.unlink(missing_ok=True)
         if auth_record is not None:
@@ -885,7 +918,13 @@ def execute_request(payload: object) -> dict[str, object]:
             raise RequestError("El usuario no es válido.")
         if auth_password is not None and not isinstance(auth_password, str):
             raise RequestError("La contraseña no es válida.")
-        issue_profile(
+        validity_mode = payload.get("certificate_validity_mode", "days")
+        validity_days = payload.get("certificate_validity_days", 365)
+        if validity_mode not in {"days", "indefinite"}:
+            raise RequestError("La caducidad del certificado no es válida.")
+        if validity_mode == "days" and (type(validity_days) is not int or not 1 <= validity_days <= 36500):
+            raise RequestError("La duración debe estar entre 1 y 36.500 días.")
+        certificate_expires_at = issue_profile(
             common_name,
             remote_host,
             dns_servers,
@@ -898,8 +937,14 @@ def execute_request(payload: object) -> dict[str, object]:
             connect_timeout=connect_timeout,
             connect_retry_interval=retry_interval,
             connect_retry_max=retry_max,
+            certificate_validity_mode=validity_mode,
+            certificate_validity_days=validity_days if validity_mode == "days" else 365,
         )
-        return {"ok": True, "message": "Certificado y perfil de laboratorio emitidos."}
+        return {
+            "ok": True,
+            "message": "Certificado y perfil emitidos.",
+            "certificate_expires_at": certificate_expires_at,
+        }
     if operation == "refresh_profile":
         remote_host = validate_remote_host(payload.get("remote_host"))
         tls_min_version, data_ciphers, connect_timeout, retry_interval, retry_max = validate_client_profile_options(payload)
