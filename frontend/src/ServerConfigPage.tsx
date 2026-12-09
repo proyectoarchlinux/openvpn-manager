@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
+import ProjectSignature from './ProjectSignature';
 import './ServerConfigPage.css';
 import { useConfirm } from './ConfirmDialog';
 
@@ -508,7 +509,7 @@ const draftFitsLab = labCompatibilityIssues.length === 0;
 {!embedded && (
       <footer className="page-footer">
         <span>OpenVPN Manager <b>v0.1.0</b></span>
-        <span><i />Listener de pruebas configurable</span>
+        <ProjectSignature />
       </footer>
       )}
     </div>

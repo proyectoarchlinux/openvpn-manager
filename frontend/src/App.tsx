@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import './App.css';
+import ProjectSignature from './ProjectSignature';
 import ServerConfigPage from './ServerConfigPage';
 import AdminUsersPage from './AdminUsersPage';
 import AuditPage from './AuditPage';
@@ -532,7 +533,9 @@ function App() {
     setAuthSession(null); setAuthStatus('login');
   }
 
-  if (authStatus === 'loading' || authStatus === 'checking_setup') return <main className="auth-loading">Comprobando acceso seguro…</main>;
+  if (authStatus === 'loading' || authStatus === 'checking_setup') return (
+    <main className="auth-loading"><span>Comprobando acceso seguro…</span><ProjectSignature className="auth-screen-signature" /></main>
+  );
   if (authStatus === 'login' || authStatus === 'setup') return <LoginPage setupRequired={authStatus === 'setup'} onLogin={(session) => {
     setAuthSession(session); setAuthStatus('checking_setup'); void initialDestination(session).then(setAuthStatus);
   }} />;
@@ -540,15 +543,19 @@ function App() {
     <main className="first-run-screen"><div className="first-run-shell">
       <FirstRunSteps currentStep={2} />
       <ServerConfigPage csrfToken={csrfToken} canEdit={currentUser.role === 'admin'} embedded setupMode onSetupComplete={() => setAuthStatus('onboarding_https')} />
+      <ProjectSignature className="first-run-signature" />
     </div></main>
   );
   if (authStatus === 'onboarding_https' && authSession) return (
     <main className="first-run-screen"><div className="first-run-shell">
       <FirstRunSteps currentStep={3} />
       <PortalSettingsPage csrfToken={csrfToken} setupMode onSetupComplete={() => setAuthStatus('ready')} />
+      <ProjectSignature className="first-run-signature" />
     </div></main>
   );
-  if (authStatus !== 'ready' || !authSession) return <main className="auth-loading">No se pudo completar el acceso inicial. Recarga la página.</main>;
+  if (authStatus !== 'ready' || !authSession) return (
+    <main className="auth-loading"><span>No se pudo completar el acceso inicial. Recarga la página.</span><ProjectSignature className="auth-screen-signature" /></main>
+  );
 
   return (
     <div className="app-shell">
@@ -939,16 +946,15 @@ function App() {
             </section>
               </aside>
             </section>
-
-            <footer className="page-footer">
-              <span>OpenVPN Manager <b>v0.1.0</b></span>
-              <span><i />OpenVPN Manager · Gestión segura de OpenVPN</span>
-            </footer>
           </div>
         ) : (
         page === 'users' ? (currentUser.role === 'admin' ? <AdminUsersPage csrfToken={csrfToken} currentUser={currentUser} /> : <div className="access-denied">Tu cuenta no tiene permiso para gestionar usuarios.</div>) : page === 'audit' ? (currentUser.role === 'admin' ? <AuditPage /> : <div className="access-denied">Tu cuenta no tiene permiso para consultar la auditoría.</div>) : page === 'settings' ? (currentUser.role === 'admin' ? <PortalSettingsPage csrfToken={csrfToken} /> : <div className="access-denied">Tu cuenta no tiene permiso para configurar el acceso web.</div>)
       : page === 'server' ? (<><ServerRuntimePage /><ServerConfigPage csrfToken={csrfToken} canEdit={currentUser.role === 'admin'} embedded /></>) : null
       )}
+      <footer className="page-footer">
+        <span>OpenVPN Manager <b>v0.1.0</b></span>
+        <ProjectSignature />
+      </footer>
       </main>
     </div>
   );
@@ -1167,10 +1173,6 @@ function OverviewPage({ apiState, apiText }: { apiState: ApiState; apiText: stri
             <p className="network-summary-footnote">{serverRuntime?.docker_available ? "Estado e imagen leídos directamente de Docker; aquí solo se muestra información." : "No se pudo consultar Docker. El estado funcional de VPN y control sigue disponible en Servidor VPN."}</p>
         </article>
       </section>
-      <footer className="page-footer">
-        <span>OpenVPN Manager <b>v0.1.0</b></span>
-        <span><i />OpenVPN Manager · Gestión segura de OpenVPN</span>
-      </footer>
     </div>
   );
 }

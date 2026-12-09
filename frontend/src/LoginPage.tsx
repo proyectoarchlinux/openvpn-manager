@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
+import ProjectSignature from './ProjectSignature';
 
 export type PortalUser = { id: number; username: string; role: 'admin' | 'operator' | 'viewer' };
 export type PortalSession = { user: PortalUser; csrf_token: string };
@@ -85,6 +86,7 @@ export default function LoginPage({ setupRequired, onLogin }: Props) {
           </>
         )}
         <div className="access-footnote">Acceso protegido · OpenVPN Manager</div>
+        <ProjectSignature className="access-signature" />
       </section>
     </main>
   );

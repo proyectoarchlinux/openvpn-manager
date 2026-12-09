@@ -1590,3 +1590,32 @@ select {
     content: none;
   }
 }
+
+
+/* Project signature shown consistently across portal and access screens. */
+.project-signature {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  color: #788895;
+  font-size: 10px;
+  letter-spacing: .015em;
+  line-height: 1.4;
+}
+.project-signature > a:first-child { color: #78cdbd; font-weight: 600; text-decoration: none; }
+.project-signature > a:first-child:hover { color: #a0f4e3; text-decoration: underline; text-underline-offset: 2px; }
+.project-signature > a:first-child:focus-visible { border-radius: 3px; outline: 2px solid #78cdbd; outline-offset: 3px; }
+.project-signature-separator { color: #465762; }
+.access-signature { margin-top: 16px; padding-top: 13px; border-top: 1px solid #263541; }
+.auth-screen-signature { position: absolute; right: 24px; bottom: 18px; }
+.auth-loading, .first-run-screen { position: relative; }
+.first-run-signature { position: fixed; right: 24px; bottom: 18px; z-index: 2; }
+@media (max-width: 680px) {
+  .auth-screen-signature, .first-run-signature { right: 14px; bottom: 12px; font-size: 9px; }
+  .page-footer .project-signature { justify-content: flex-start; }
+}
+
+.main-content { display: flex; flex-direction: column; min-height: 100vh; }
+.page-footer { width: min(100%, 1404px); margin: auto auto 0; padding: 13px 42px; }
+@media (max-width: 680px) { .page-footer { padding: 13px 16px; } }
