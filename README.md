@@ -1,62 +1,99 @@
 # OpenVPN Manager
 
-Portal web autohospedado para administrar una instancia individual de OpenVPN. Incluye una interfaz React/TypeScript, una API FastAPI y servicios en contenedores Docker.
+Portal web autohospedado para administrar un servidor OpenVPN individual. Incluye una interfaz web, una API y servicios gestionados con Docker y systemd.
 
-## Funciones implementadas
+## Instalación nueva en Debian 13
 
-- Asistente de instalación inicial y creación segura de la primera cuenta administradora.
-- Configuración del listener VPN: protocolo, puerto, red privada, DNS, rutas y salida a Internet.
-- Alta y revocación de clientes con certificados individuales y descarga de perfiles .ovpn.
-- Autenticación por certificado y opción de usuario y contraseña por cliente.
-- Parámetros de perfil, como versión TLS, cifrados y tiempos de conexión.
-- Gestión de usuarios administradores, operadores y consulta, con registro de auditoría.
-- Gestión del certificado HTTPS del panel y visualización del estado del servicio y clientes conectados.
+El asistente de instalación prepara el servidor completo. No necesitas instalar Docker, Node.js, Python ni OpenVPN por separado: el asistente instala sus dependencias, compila la aplicación y arranca los servicios.
 
-## Estado del proyecto
+### Requisitos
 
-Las funciones principales se han probado en una máquina virtual Debian 13, incluida la conexión VPN y la actualización de perfiles al cambiar los parámetros del servidor. El siguiente hito es validar otra instalación limpia, con especial atención al asistente, la persistencia tras reiniciar y la importación de certificados HTTPS.
+- Debian 13 (trixie), arquitectura amd64 o arm64, con systemd y conexión a Internet.
+- Una cuenta Linux normal con permisos de `sudo`.
+- Acceso a este repositorio. Si es privado, inicia sesión en GitHub antes de clonarlo.
+- Una instalación limpia: el instalador se detiene si encuentra una configuración previa de Nginx o una base de datos de OpenVPN Manager.
 
-Aún no se considera una versión de producción publicada. La imagen Docker de distribución, la publicación en Docker Hub y el lanzamiento del repositorio público se prepararán después de superar la validación en una instalación limpia.
+### 1. Preparar Git y sudo
 
-## Preparar Debian 13
+En una instalación mínima, entra como `root` e instala Git y sudo si todavía no están disponibles:
 
-Antes de desplegar el portal desde el código fuente, instala las dependencias del anfitrión con `sudo ./deploy/scripts/install-debian-dependencies.sh`. El proceso prepara Python, Nginx, Docker Engine y Compose, y Node.js LTS. Consulta [la guía de dependencias](docs/DEBIAN_DEPENDENCIES.md).
+```sh
+apt-get update
+apt-get install -y git sudo
+```
 
-## Requisitos
+Asegúrate de que tu cuenta Linux habitual tiene permisos de `sudo` y vuelve a iniciar sesión si acabas de concedérselos.
 
-- Debian 13 o compatible
-- Python 3 con soporte para entornos virtuales
-- Node.js 20.19+ o 22.12+
+### 2. Descargar el proyecto
 
-## Iniciar la API
+Desde la cuenta Linux habitual, clona el repositorio en su carpeta personal:
 
-    cd backend
-    python3 -m venv .venv
-    . .venv/bin/activate
-    pip install -r requirements.txt
-    uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```sh
+git clone https://github.com/proyectoarchlinux/openvpn-manager.git
+cd openvpn-manager
+```
 
-La documentación interactiva de desarrollo estará en http://127.0.0.1:8000/docs.
+### 3. Ejecutar el asistente
 
-## Iniciar la interfaz
+```sh
+sudo bash deploy/scripts/install-openvpn-manager.sh
+```
 
-En otra terminal, desde la raíz del repositorio:
+El asistente presenta tres pasos y permite revisar los valores antes de modificar el sistema:
 
-    cd frontend
-    npm install
-    npm run dev
+1. Nombre del servidor, dirección pública o DNS, interfaz de escucha, protocolo y puerto VPN, red VPN y puertos HTTP/HTTPS del panel.
+2. DNS, redes privadas accesibles, salida dividida o completa a Internet y método de autenticación.
+3. Resumen final para confirmar o cancelar.
 
-Vite escucha en 127.0.0.1:5173 y reenvía las peticiones /api a la API local en el puerto 8000.
+Al confirmar, instala las dependencias desde sus repositorios oficiales, Docker Engine y Compose, Node.js LTS y las dependencias de la aplicación. Después compila la web, prepara HTTPS inicial, crea los servicios de arranque automático, configura el contenedor OpenVPN y aplica los valores elegidos.
+
+Al finalizar, abre la dirección HTTPS que mostró el asistente. El certificado inicial es autofirmado; puedes instalar el certificado de tu organización desde **Configuración**. En la primera visita se crea la cuenta administradora: no hay una contraseña predeterminada.
+
+### Red y puertos
+
+El instalador configura los servicios de la máquina, pero no cambia el router ni las reglas de red externas. Para conexiones desde Internet, configura en tu router o cortafuegos el reenvío del puerto y protocolo VPN elegidos. Los puertos web HTTP/HTTPS también deben ser accesibles para quienes administren el panel. Comprueba que los puertos escogidos estén libres antes de confirmar.
+
+El instalador no sustituye configuraciones personalizadas de Nginx ni reutiliza una base de datos existente. Está destinado a una primera instalación limpia, no a actualizar una instalación ya activa.
+
+## Desarrollo
+
+Para preparar únicamente las herramientas del anfitrión Debian 13 sin instalar el portal, ejecuta:
+
+```sh
+sudo bash deploy/scripts/install-debian-dependencies.sh
+```
+
+Después consulta la [guía de dependencias de Debian](docs/DEBIAN_DEPENDENCIES.md). Para instalar el portal completo en una máquina nueva, utiliza el asistente descrito arriba.
+
+### Ejecutar API e interfaz en modo desarrollo
+
+API, desde la raíz del proyecto:
+
+```sh
+cd backend
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+En otra terminal:
+
+```sh
+cd frontend
+npm install
+npm run dev
+```
+
+La interfaz de desarrollo escucha en `127.0.0.1:5173` y reenvía `/api` a la API del puerto `8000`.
 
 ## Estructura
 
-- backend/app/: API FastAPI.
-- frontend/: interfaz React con TypeScript y Vite.
-- docs/: documentación del proyecto.
-- scripts/: utilidades de desarrollo.
+- `backend/`: API FastAPI y lógica de gestión.
+- `frontend/`: interfaz React, TypeScript y Vite.
+- `deploy/`: instaladores y configuración de servicios.
+- `docs/`: guías y notas del proyecto.
 
 ## Licencia
 
-El código original de OpenVPN Manager se ofrece bajo la GNU Affero General Public License, versión 3 (AGPL-3.0-only). Consulta el texto completo en [LICENSE](LICENSE). Si se ofrece una versión modificada a través de una red, la AGPL exige ofrecer a sus usuarios el código fuente correspondiente.
-
-Las dependencias y demás componentes de terceros conservan sus propias licencias y avisos, que deben respetarse por separado.
+OpenVPN Manager se distribuye bajo la GNU Affero General Public License, versión 3, solo (AGPL-3.0-only). Consulta [LICENSE](LICENSE). Las dependencias y demás componentes de terceros mantienen sus propias licencias y avisos.
