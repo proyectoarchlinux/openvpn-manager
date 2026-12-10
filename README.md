@@ -97,3 +97,14 @@ La interfaz de desarrollo escucha en `127.0.0.1:5173` y reenvía `/api` a la API
 ## Licencia
 
 OpenVPN Manager se distribuye bajo la GNU Affero General Public License, versión 3, solo (AGPL-3.0-only). Consulta [LICENSE](LICENSE). Las dependencias y demás componentes de terceros mantienen sus propias licencias y avisos.
+
+## Docker Compose
+
+La guía inicial para Docker está en [deploy/docker/README.md](deploy/docker/README.md). El Compose conserva el portal, la PKI de OpenVPN y los perfiles en volúmenes persistentes.
+
+
+## TrueNAS Apps
+
+The catalog candidate is in [deploy/truenas/catalog/openvpn-manager](deploy/truenas/catalog/openvpn-manager). It includes the native install form, persistent TrueNAS datasets, and the three-container Compose template. The Docker images are built by the release workflow when a version tag is created.
+
+This is a candidate package, not yet published in the official TrueNAS catalog. Official inclusion requires public, versioned images and a pull request reviewed and accepted by the TrueNAS Apps maintainers.

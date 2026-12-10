@@ -1,0 +1,136 @@
+name: openvpn-manager
+
+services:
+  portal:
+    image: ghcr.io/proyectoarchlinux/openvpn-manager-portal:${APP_VERSION:-latest}
+    build:
+      context: ../..
+      dockerfile: deploy/docker/portal.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      openvpn-control:
+        condition: service_healthy
+    environment:
+      OPENVPN_MANAGER_DOCKER_MODE: "1"
+      OPENVPN_MANAGER_DB_PATH: /data/openvpn_manager.sqlite3
+      OPENVPN_MANAGER_API_DOCS: "false"
+      OPENVPN_COOKIE_SECURE: "true"
+      OPENVPN_MANAGER_HTTPS_PORT: ${HTTPS_PORT:-443}
+      OPENVPN_MANAGER_INTERNAL_HTTPS_PORT: "443"
+      OPENVPN_MANAGER_PUBLIC_HOST: ${OPENVPN_MANAGER_PUBLIC_HOST:-}
+      OPENVPN_MANAGER_SERVER_NAME: ${OPENVPN_MANAGER_SERVER_NAME:-Servidor individual}
+      OPENVPN_MANAGER_BOOTSTRAP_ADMIN_USERNAME: ${OPENVPN_MANAGER_BOOTSTRAP_ADMIN_USERNAME:-}
+      OPENVPN_MANAGER_BOOTSTRAP_ADMIN_PASSWORD: ${OPENVPN_MANAGER_BOOTSTRAP_ADMIN_PASSWORD:-}
+      OPENVPN_MANAGER_TLS_CERTIFICATE: /data/tls/portal.crt
+      OPENVPN_MANAGER_TLS_KEY: /data/tls/portal.key
+      OPENVPN_MANAGER_SSL_BACKUP_ROOT: /data/ssl-backups
+      OPENVPN_MANAGER_SSL_LOCK_PATH: /data/ssl-apply.lock
+      OPENVPN_MANAGER_NGINX_CONFIG: /etc/nginx/nginx.conf
+      OPENVPN_LAB_EXPORTS_DIR: /exports
+      OPENVPN_LAB_CONTROL_SOCKET: /exports/control.sock
+      OPENVPN_LAB_PORT: ${OPENVPN_LAB_PORT:-1194}
+      OPENVPN_LAB_PROTOCOL: ${OPENVPN_LAB_PROTOCOL:-udp}
+      OPENVPN_LAB_NETWORK: ${OPENVPN_LAB_NETWORK:-10.8.0.0/24}
+      OPENVPN_LAB_HOST_UID: ${OPENVPN_MANAGER_UID:-568}
+      OPENVPN_LAB_HOST_GID: ${OPENVPN_MANAGER_GID:-568}
+      OPENVPN_MANAGER_INITIAL_DNS_SERVERS: ${OPENVPN_MANAGER_INITIAL_DNS_SERVERS:-}
+      OPENVPN_MANAGER_INITIAL_ROUTES: ${OPENVPN_MANAGER_INITIAL_ROUTES:-}
+      OPENVPN_MANAGER_INITIAL_INTERNET_ROUTING: ${OPENVPN_MANAGER_INITIAL_INTERNET_ROUTING:-split}
+      OPENVPN_MANAGER_INITIAL_AUTHENTICATION: ${OPENVPN_MANAGER_INITIAL_AUTHENTICATION:-certificate_only}
+      OPENVPN_MANAGER_INITIAL_TLS_MIN_VERSION: ${OPENVPN_MANAGER_INITIAL_TLS_MIN_VERSION:-1.2}
+      OPENVPN_MANAGER_INITIAL_DATA_CIPHERS: ${OPENVPN_MANAGER_INITIAL_DATA_CIPHERS:-AES-256-GCM,AES-128-GCM,CHACHA20-POLY1305}
+      OPENVPN_MANAGER_INITIAL_CONNECT_TIMEOUT: ${OPENVPN_MANAGER_INITIAL_CONNECT_TIMEOUT:-120}
+      OPENVPN_MANAGER_INITIAL_RETRY_INTERVAL: ${OPENVPN_MANAGER_INITIAL_RETRY_INTERVAL:-5}
+      OPENVPN_MANAGER_INITIAL_RETRY_MAX: ${OPENVPN_MANAGER_INITIAL_RETRY_MAX:-0}
+      OPENVPN_MANAGER_OPENVPN_IMAGE: ghcr.io/proyectoarchlinux/openvpn-manager-openvpn:${APP_VERSION:-latest}
+    ports:
+      - "${HTTP_BIND_ADDRESS:-0.0.0.0}:${HTTP_PORT:-80}:80/tcp"
+      - "${HTTPS_BIND_ADDRESS:-0.0.0.0}:${HTTPS_PORT:-443}:443/tcp"
+    volumes:
+      - portal_data:/data
+      - openvpn_exports:/exports:ro
+    tmpfs:
+      - /run:rw,nosuid,nodev,size=16m
+      - /tmp:rw,nosuid,nodev,size=32m
+      - /var/cache/nginx:rw,nosuid,nodev,size=16m
+      - /var/lib/nginx:rw,nosuid,nodev,size=16m
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/openvpn-manager-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+  openvpn:
+    image: ghcr.io/proyectoarchlinux/openvpn-manager-openvpn:${APP_VERSION:-latest}
+    build:
+      context: ../../lab/openvpn
+    restart: unless-stopped
+    environment:
+      OPENVPN_LAB_REMOTE_HOST: ${OPENVPN_MANAGER_PUBLIC_HOST:-}
+      OPENVPN_LAB_HOST_UID: ${OPENVPN_MANAGER_UID:-568}
+      OPENVPN_LAB_HOST_GID: ${OPENVPN_MANAGER_GID:-568}
+      OPENVPN_LAB_PORT: ${OPENVPN_LAB_PORT:-1194}
+      OPENVPN_LAB_PROTOCOL: ${OPENVPN_LAB_PROTOCOL:-udp}
+      OPENVPN_LAB_NETWORK: ${OPENVPN_LAB_NETWORK:-10.8.0.0/24}
+      OPENVPN_MANAGER_INITIAL_DNS_SERVERS: ${OPENVPN_MANAGER_INITIAL_DNS_SERVERS:-}
+      OPENVPN_MANAGER_INITIAL_ROUTES: ${OPENVPN_MANAGER_INITIAL_ROUTES:-}
+      OPENVPN_MANAGER_INITIAL_INTERNET_ROUTING: ${OPENVPN_MANAGER_INITIAL_INTERNET_ROUTING:-split}
+    ports:
+      - "${OPENVPN_LAB_BIND_ADDRESS:-0.0.0.0}:${OPENVPN_LAB_PORT:-1194}:${OPENVPN_LAB_PORT:-1194}/${OPENVPN_LAB_PROTOCOL:-udp}"
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, SETUID, SETGID, CHOWN, DAC_OVERRIDE, FOWNER]
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=32m
+    volumes:
+      - openvpn_pki:/var/lib/openvpn
+      - openvpn_exports:/exports
+    healthcheck:
+      test: ["CMD-SHELL", "test -s /tmp/openvpn-status.log"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+
+  openvpn-control:
+    image: ghcr.io/proyectoarchlinux/openvpn-manager-openvpn:${APP_VERSION:-latest}
+    restart: unless-stopped
+    user: "0:65534"
+    entrypoint: ["/usr/bin/python3", "/usr/local/sbin/openvpn-lab-control"]
+    depends_on:
+      openvpn:
+        condition: service_healthy
+    environment:
+      OPENVPN_LAB_HOST_UID: ${OPENVPN_MANAGER_UID:-568}
+      OPENVPN_LAB_HOST_GID: ${OPENVPN_MANAGER_GID:-568}
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=16m
+    volumes:
+      - openvpn_pki:/var/lib/openvpn
+      - openvpn_exports:/exports
+    healthcheck:
+      test:
+        - CMD
+        - /usr/bin/python3
+        - -c
+        - 'import json, socket, sys; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(3); s.connect("/exports/control.sock"); s.sendall((json.dumps({"operation":"health"}) + chr(10)).encode()); r=json.loads(s.makefile("rb").readline()); s.close(); sys.exit(0 if r.get("ok") and r.get("available") else 1)'
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  portal_data:
+  openvpn_pki:
+  openvpn_exports:

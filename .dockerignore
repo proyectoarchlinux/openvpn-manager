@@ -1,0 +1,23 @@
+.git
+**/.git
+**/.venv
+**/node_modules
+backend/data/**
+**/.env
+**/.env.*
+!**/.env.example
+**/*.sqlite3
+**/*.sqlite3-*
+**/exports/**
+**/pki/**
+**/*.key
+**/*.pem
+**/*.crt
+frontend/dist
+
+# Packaging and docs are not part of the portal image build context.
+.github
+docs
+scripts
+deploy/truenas
+lab

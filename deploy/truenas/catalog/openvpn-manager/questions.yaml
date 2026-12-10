@@ -1,0 +1,301 @@
+groups:
+  - name: Initial Setup
+    description: Create the portal administrator and configure the VPN endpoint.
+  - name: Web Ports
+    description: Choose the host ports used to access the portal.
+  - name: VPN Network
+    description: Configure the OpenVPN listener and client network.
+  - name: Initial Client Policy
+    description: Defaults applied to newly generated client profiles.
+  - name: Persistent Storage
+    description: TrueNAS-managed datasets containing portal and VPN data.
+questions:
+  - variable: openvpn_manager
+    label: ""
+    group: Initial Setup
+    schema:
+      type: dict
+      attrs:
+        - variable: public_host
+          label: Public IP or DNS
+          description: Address clients will use to connect to this VPN server.
+          schema:
+            type: string
+            required: true
+        - variable: server_name
+          label: Server Name
+          schema:
+            type: string
+            default: OpenVPN Server
+            required: true
+        - variable: admin_username
+          label: Initial Administrator
+          schema:
+            type: string
+            default: admin
+            required: true
+        - variable: admin_password
+          label: Initial Administrator Password
+          description: Use at least 12 characters. This password is used only for the initial administrator.
+          schema:
+            type: string
+            private: true
+            min_length: 12
+            required: true
+
+  - variable: network
+    label: ""
+    group: Network Ports
+    schema:
+      type: dict
+      attrs:
+        - variable: http_port
+          label: HTTP Port
+          description: HTTP redirects to HTTPS.
+          schema:
+            type: dict
+            attrs:
+              - variable: bind_mode
+                label: Port Bind Mode
+                schema:
+                  type: string
+                  default: published
+                  enum:
+                    - value: published
+                      description: Publish on the host
+              - variable: port_number
+                label: Host Port
+                schema:
+                  type: int
+                  default: 30000
+                  min: 1
+                  max: 65535
+                  required: true
+        - variable: https_port
+          label: HTTPS Port
+          schema:
+            type: dict
+            attrs:
+              - variable: bind_mode
+                label: Port Bind Mode
+                schema:
+                  type: string
+                  default: published
+                  enum:
+                    - value: published
+                      description: Publish on the host
+              - variable: port_number
+                label: Host Port
+                schema:
+                  type: int
+                  default: 30001
+                  min: 1
+                  max: 65535
+                  required: true
+        - variable: vpn_port
+          label: OpenVPN Port
+          description: The host port and listener port used by OpenVPN.
+          schema:
+            type: dict
+            attrs:
+              - variable: bind_mode
+                label: Port Bind Mode
+                schema:
+                  type: string
+                  default: published
+                  enum:
+                    - value: published
+                      description: Publish on the host
+              - variable: port_number
+                label: Port Number
+                schema:
+                  type: int
+                  default: 30002
+                  min: 1
+                  max: 65535
+                  required: true
+              - variable: protocol
+                label: Protocol
+                schema:
+                  type: string
+                  default: udp
+                  enum:
+                    - value: udp
+                      description: UDP (recommended)
+                    - value: tcp
+                      description: TCP
+
+  - variable: vpn
+    label: ""
+    group: VPN Network
+    schema:
+      type: dict
+      attrs:
+        - variable: network_cidr
+          label: VPN Client Network
+          description: Private IPv4 network in CIDR format. Avoid a range already used by your LAN.
+          schema:
+            type: string
+            default: 10.8.0.0/24
+            required: true
+
+  - variable: policy
+    label: ""
+    group: Initial Client Policy
+    schema:
+      type: dict
+      attrs:
+        - variable: dns_servers
+          label: DNS Servers
+          description: Comma-separated DNS IP addresses for new profiles.
+          schema:
+            type: string
+            default: 1.1.1.1,9.9.9.9
+        - variable: routes
+          label: VPN Routes
+          description: Comma-separated private CIDR routes; leave empty if clients only need Internet access.
+          schema:
+            type: string
+            default: ""
+        - variable: internet_routing
+          label: Internet Routing
+          schema:
+            type: string
+            default: split
+            enum:
+              - value: split
+                description: Only configured private networks use the VPN
+              - value: full
+                description: Route Internet traffic through the VPN server
+        - variable: authentication
+          label: Client Authentication
+          schema:
+            type: string
+            default: certificate_only
+            enum:
+              - value: certificate_only
+                description: Client certificate
+              - value: certificate_and_password
+                description: Client certificate plus username and password
+
+  - variable: storage
+    label: ""
+    group: Persistent Storage
+    schema:
+      type: dict
+      attrs:
+        - variable: portal_data
+          label: Portal Data
+          description: SQLite database, TLS certificate and certificate backups.
+          schema:
+            type: dict
+            attrs:
+              - variable: type
+                label: Type
+                schema:
+                  type: string
+                  default: ix_volume
+                  enum:
+                    - value: ix_volume
+                      description: TrueNAS-managed dataset
+              - variable: ix_volume_config
+                label: Dataset
+                schema:
+                  type: dict
+                  $ref:
+                    - normalize/ix_volume
+                  attrs:
+                    - variable: acl_enable
+                      label: Enable ACL
+                      schema:
+                        type: boolean
+                        default: false
+                    - variable: dataset_name
+                      label: Dataset Name
+                      schema:
+                        type: string
+                        default: portal-data
+                        hidden: true
+                        required: true
+                    - variable: acl_entries
+                      label: ACL Configuration
+                      schema:
+                        type: dict
+                        show_if: [["acl_enable", "=", true]]
+                        attrs: []
+        - variable: vpn_pki
+          label: VPN Certificates and Keys
+          schema:
+            type: dict
+            attrs:
+              - variable: type
+                label: Type
+                schema:
+                  type: string
+                  default: ix_volume
+                  enum:
+                    - value: ix_volume
+                      description: TrueNAS-managed dataset
+              - variable: ix_volume_config
+                label: Dataset
+                schema:
+                  type: dict
+                  $ref:
+                    - normalize/ix_volume
+                  attrs:
+                    - variable: acl_enable
+                      label: Enable ACL
+                      schema:
+                        type: boolean
+                        default: false
+                    - variable: dataset_name
+                      label: Dataset Name
+                      schema:
+                        type: string
+                        default: vpn-pki
+                        hidden: true
+                        required: true
+                    - variable: acl_entries
+                      label: ACL Configuration
+                      schema:
+                        type: dict
+                        show_if: [["acl_enable", "=", true]]
+                        attrs: []
+        - variable: exports
+          label: VPN Exports and Control Socket
+          schema:
+            type: dict
+            attrs:
+              - variable: type
+                label: Type
+                schema:
+                  type: string
+                  default: ix_volume
+                  enum:
+                    - value: ix_volume
+                      description: TrueNAS-managed dataset
+              - variable: ix_volume_config
+                label: Dataset
+                schema:
+                  type: dict
+                  $ref:
+                    - normalize/ix_volume
+                  attrs:
+                    - variable: acl_enable
+                      label: Enable ACL
+                      schema:
+                        type: boolean
+                        default: false
+                    - variable: dataset_name
+                      label: Dataset Name
+                      schema:
+                        type: string
+                        default: vpn-exports
+                        hidden: true
+                        required: true
+                    - variable: acl_entries
+                      label: ACL Configuration
+                      schema:
+                        type: dict
+                        show_if: [["acl_enable", "=", true]]
+                        attrs: []

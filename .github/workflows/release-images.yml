@@ -1,0 +1,69 @@
+name: Build and publish Docker images
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "packaging/**"]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  portal:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish portal image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/docker/portal.Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
+          tags: |
+            ghcr.io/proyectoarchlinux/openvpn-manager-portal:${{ github.ref_name }}
+            ghcr.io/proyectoarchlinux/openvpn-manager-portal:latest
+          cache-from: type=gha,scope=portal
+          cache-to: type=gha,mode=max,scope=portal
+
+  openvpn:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to GitHub Container Registry
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and publish OpenVPN image
+        uses: docker/build-push-action@v6
+        with:
+          context: lab/openvpn
+          file: lab/openvpn/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: ${{ startsWith(github.ref, 'refs/tags/') }}
+          tags: |
+            ghcr.io/proyectoarchlinux/openvpn-manager-openvpn:${{ github.ref_name }}
+            ghcr.io/proyectoarchlinux/openvpn-manager-openvpn:latest
+          cache-from: type=gha,scope=openvpn
+          cache-to: type=gha,mode=max,scope=openvpn

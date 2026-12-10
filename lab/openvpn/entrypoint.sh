@@ -46,7 +46,19 @@ pki=/var/lib/openvpn/pki
 mkdir -p "$pki" "$pki/client-auth" /exports /tmp
 policy_file=/var/lib/openvpn/manager-policy.conf
 if [ ! -e "$policy_file" ]; then
-    printf '%s\n' '# Política inicial del laboratorio.' > "$policy_file"
+    PYTHONPATH=/usr/local/lib/openvpn-manager python3 - <<'PY_POLICY'
+import os
+from pathlib import Path
+from control_service import build_server_policy
+
+payload = {
+    "dns_servers": [value.strip() for value in os.getenv("OPENVPN_MANAGER_INITIAL_DNS_SERVERS", "").split(",") if value.strip()],
+    "routes": [value.strip() for value in os.getenv("OPENVPN_MANAGER_INITIAL_ROUTES", "").split(",") if value.strip()],
+    "internet_routing": os.getenv("OPENVPN_MANAGER_INITIAL_INTERNET_ROUTING", "split"),
+}
+content, _, _, _ = build_server_policy(payload)
+Path("/var/lib/openvpn/manager-policy.conf").write_bytes(content)
+PY_POLICY
 fi
 chgrp nogroup "$policy_file"
 chmod 0640 "$policy_file"

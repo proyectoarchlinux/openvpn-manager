@@ -964,7 +964,7 @@ type OverviewServerConfig = { public_host?: string; protocol?: string; port?: nu
 type OverviewServerConfigResponse = { config?: OverviewServerConfig };
 type OverviewServerContainer = { name: string; service?: string | null; image?: string | null; state: string; health?: string | null; started_at?: string | null; ports?: string[] };
 type OverviewConnectedClient = { profile_name: string; vpn_address?: string | null; source_address?: string | null; connected_since?: string | null };
-type OverviewServerRuntime = { available?: boolean; listener_protocol?: string | null; listener_port?: number | null; vpn_network?: string | null; active_clients?: number | null; connected_clients?: OverviewConnectedClient[]; listener_reconfiguration_ready?: boolean; docker_available?: boolean; containers?: OverviewServerContainer[] };
+type OverviewServerRuntime = { available?: boolean; listener_protocol?: string | null; listener_port?: number | null; vpn_network?: string | null; active_clients?: number | null; connected_clients?: OverviewConnectedClient[]; listener_reconfiguration_ready?: boolean; docker_available?: boolean; container_status_source?: string | null; containers?: OverviewServerContainer[] };
 type OverviewSummary = { profiles: number };
 
 function containerDetails(container: OverviewServerContainer, includePorts = false): string {
@@ -1170,7 +1170,7 @@ function OverviewPage({ apiState, apiText }: { apiState: ApiState; apiText: stri
                 <span className={'component-status ' + (apiState === 'checking' ? 'is-pending' : apiState === 'online' ? 'is-online' : 'is-offline')}><i aria-hidden="true" />{apiText}</span>
               </div>
             </div>
-            <p className="network-summary-footnote">{serverRuntime?.docker_available ? "Estado e imagen leídos directamente de Docker; aquí solo se muestra información." : "No se pudo consultar Docker. El estado funcional de VPN y control sigue disponible en Servidor VPN."}</p>
+            <p className="network-summary-footnote">{serverRuntime?.container_status_source === "control_socket" ? "Estado derivado del controlador aislado de OpenVPN; el portal no necesita acceso al Docker del anfitrión." : serverRuntime?.docker_available ? "Estado e imagen leídos directamente de Docker; aquí solo se muestra información." : "No se pudo consultar Docker. El estado funcional de VPN y control sigue disponible en Servidor VPN."}</p>
         </article>
       </section>
     </div>

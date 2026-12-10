@@ -1,0 +1,53 @@
+ci: true
+
+openvpn_manager:
+  public_host: vpn.example.test
+  server_name: OpenVPN Manager Test
+  admin_username: admin
+  admin_password: "ChangeThisTestPassword123!"
+
+network:
+  http_port:
+    bind_mode: published
+    port_number: 30000
+  https_port:
+    bind_mode: published
+    port_number: 30001
+  vpn_port:
+    bind_mode: published
+    port_number: 30002
+    protocol: udp
+
+vpn:
+  network_cidr: 10.8.0.0/24
+
+policy:
+  dns_servers: 1.1.1.1,9.9.9.9
+  routes: ""
+  internet_routing: split
+  authentication: certificate_only
+
+storage:
+  portal_data:
+    type: ix_volume
+    ix_volume_config:
+      dataset_name: test_openvpn_manager_portal_data
+      create_host_path: true
+      acl_enable: false
+  vpn_pki:
+    type: ix_volume
+    ix_volume_config:
+      dataset_name: test_openvpn_manager_pki
+      create_host_path: true
+      acl_enable: false
+  exports:
+    type: ix_volume
+    ix_volume_config:
+      dataset_name: test_openvpn_manager_exports
+      create_host_path: true
+      acl_enable: false
+
+ix_volumes:
+  test_openvpn_manager_portal_data: /opt/tests/mnt/openvpn-manager/portal-data
+  test_openvpn_manager_pki: /opt/tests/mnt/openvpn-manager/vpn-pki
+  test_openvpn_manager_exports: /opt/tests/mnt/openvpn-manager/exports

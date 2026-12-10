@@ -1,0 +1,56 @@
+user openvpn-manager;
+worker_processes auto;
+pid /run/nginx.pid;
+error_log stderr;
+
+events { worker_connections 1024; }
+
+http {
+    include /etc/nginx/mime.types;
+    default_type application/octet-stream;
+    access_log /dev/stdout;
+    sendfile on;
+    keepalive_timeout 65;
+    client_body_temp_path /tmp/client_temp;
+    proxy_temp_path /tmp/proxy_temp;
+
+    server {
+        listen 80;
+        listen [::]:80;
+        server_name _;
+        return 301 https://$host:${OPENVPN_MANAGER_HTTPS_PORT}$request_uri;
+    }
+
+    server {
+        listen 443 ssl;
+        listen [::]:443 ssl;
+        server_name _;
+
+        ssl_certificate ${OPENVPN_MANAGER_TLS_CERTIFICATE};
+        ssl_certificate_key ${OPENVPN_MANAGER_TLS_KEY};
+        ssl_protocols TLSv1.2 TLSv1.3;
+
+        add_header X-Content-Type-Options nosniff always;
+        add_header X-Frame-Options SAMEORIGIN always;
+        add_header Referrer-Policy strict-origin-when-cross-origin always;
+
+        root /var/www/openvpn-manager;
+        index index.html;
+        client_max_body_size 10m;
+
+        location ^~ /api/ {
+            proxy_pass http://127.0.0.1:8000;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto https;
+            proxy_set_header X-Forwarded-Port $server_port;
+            proxy_read_timeout 60s;
+        }
+
+        location / {
+            try_files $uri $uri/ /index.html;
+        }
+    }
+}

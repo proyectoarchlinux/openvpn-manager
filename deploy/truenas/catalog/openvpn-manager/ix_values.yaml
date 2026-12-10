@@ -1,0 +1,11 @@
+images:
+  image:
+    repository: ghcr.io/proyectoarchlinux/openvpn-manager-portal
+    tag: v0.1.0
+  openvpn_image:
+    repository: ghcr.io/proyectoarchlinux/openvpn-manager-openvpn
+    tag: v0.1.0
+consts:
+  portal_container_name: portal
+  openvpn_container_name: openvpn
+  control_container_name: openvpn-control

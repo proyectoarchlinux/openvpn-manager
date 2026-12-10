@@ -1,0 +1,84 @@
+{% set tpl = ix_lib.base.render.Render(values) %}
+
+{% set portal = tpl.add_container(values.consts.portal_container_name, "image") %}
+{% do portal.set_user(0, 0) %}
+{% do portal.add_caps(["CHOWN", "DAC_OVERRIDE", "FOWNER", "NET_BIND_SERVICE", "SETGID", "SETUID"]) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_DOCKER_MODE", "1") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_DB_PATH", "/data/openvpn_manager.sqlite3") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_API_DOCS", "false") %}
+{% do portal.environment.add_env("OPENVPN_COOKIE_SECURE", "true") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_HTTPS_PORT", values.network.https_port.port_number) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INTERNAL_HTTPS_PORT", "443") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_PUBLIC_HOST", values.openvpn_manager.public_host) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_SERVER_NAME", values.openvpn_manager.server_name) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_BOOTSTRAP_ADMIN_USERNAME", values.openvpn_manager.admin_username) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_BOOTSTRAP_ADMIN_PASSWORD", values.openvpn_manager.admin_password) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_TLS_CERTIFICATE", "/data/tls/portal.crt") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_TLS_KEY", "/data/tls/portal.key") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_SSL_BACKUP_ROOT", "/data/ssl-backups") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_SSL_LOCK_PATH", "/data/ssl-apply.lock") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_NGINX_CONFIG", "/etc/nginx/nginx.conf") %}
+{% do portal.environment.add_env("OPENVPN_LAB_EXPORTS_DIR", "/exports") %}
+{% do portal.environment.add_env("OPENVPN_LAB_CONTROL_SOCKET", "/exports/control.sock") %}
+{% do portal.environment.add_env("OPENVPN_LAB_PORT", values.network.vpn_port.port_number) %}
+{% do portal.environment.add_env("OPENVPN_LAB_PROTOCOL", values.network.vpn_port.protocol) %}
+{% do portal.environment.add_env("OPENVPN_LAB_NETWORK", values.vpn.network_cidr) %}
+{% do portal.environment.add_env("OPENVPN_LAB_HOST_UID", "568") %}
+{% do portal.environment.add_env("OPENVPN_LAB_HOST_GID", "568") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_DNS_SERVERS", values.policy.dns_servers) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_ROUTES", values.policy.routes) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_INTERNET_ROUTING", values.policy.internet_routing) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_AUTHENTICATION", values.policy.authentication) %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_TLS_MIN_VERSION", "1.2") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_DATA_CIPHERS", "AES-256-GCM,AES-128-GCM,CHACHA20-POLY1305") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_CONNECT_TIMEOUT", "120") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_RETRY_INTERVAL", "5") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_INITIAL_RETRY_MAX", "0") %}
+{% do portal.environment.add_env("OPENVPN_MANAGER_OPENVPN_IMAGE", "%s:%s"|format(values.images.openvpn_image.repository, values.images.openvpn_image.tag)) %}
+{% do portal.add_port(values.network.http_port, {"container_port": 80}) %}
+{% do portal.add_port(values.network.https_port, {"container_port": 443}) %}
+{% do portal.add_storage("/data", values.storage.portal_data) %}
+{% set exports_read_only = dict(values.storage.exports, **{"read_only": true}) %}
+{% do portal.add_storage("/exports", exports_read_only) %}
+{% do portal.healthcheck.set_custom_test(["CMD", "/usr/local/bin/openvpn-manager-healthcheck"]) %}
+
+{% set openvpn = tpl.add_container(values.consts.openvpn_container_name, "openvpn_image") %}
+{% do openvpn.set_user(0, 0) %}
+{% do openvpn.set_read_only(true) %}
+{% do openvpn.add_tun_device() %}
+{% do openvpn.add_caps(["CHOWN", "DAC_OVERRIDE", "FOWNER", "NET_ADMIN", "NET_BIND_SERVICE", "SETGID", "SETUID"]) %}
+{% do openvpn.sysctls.add("net.ipv4.ip_forward", "1") %}
+{% do openvpn.environment.add_env("OPENVPN_LAB_REMOTE_HOST", values.openvpn_manager.public_host) %}
+{% do openvpn.environment.add_env("OPENVPN_LAB_HOST_UID", "568") %}
+{% do openvpn.environment.add_env("OPENVPN_LAB_HOST_GID", "568") %}
+{% do openvpn.environment.add_env("OPENVPN_LAB_PORT", values.network.vpn_port.port_number) %}
+{% do openvpn.environment.add_env("OPENVPN_LAB_PROTOCOL", values.network.vpn_port.protocol) %}
+{% do openvpn.environment.add_env("OPENVPN_LAB_NETWORK", values.vpn.network_cidr) %}
+{% do openvpn.environment.add_env("OPENVPN_MANAGER_INITIAL_DNS_SERVERS", values.policy.dns_servers) %}
+{% do openvpn.environment.add_env("OPENVPN_MANAGER_INITIAL_ROUTES", values.policy.routes) %}
+{% do openvpn.environment.add_env("OPENVPN_MANAGER_INITIAL_INTERNET_ROUTING", values.policy.internet_routing) %}
+{% do openvpn.add_port(values.network.vpn_port) %}
+{% do openvpn.add_storage("/var/lib/openvpn", values.storage.vpn_pki) %}
+{% do openvpn.add_storage("/exports", values.storage.exports) %}
+{% do openvpn.add_storage("/tmp", {"type": "tmpfs", "tmpfs_config": {"size": 32}}) %}
+{% do openvpn.healthcheck.set_custom_test(["CMD-SHELL", "test -s /tmp/openvpn-status.log"]) %}
+
+{% set control = tpl.add_container(values.consts.control_container_name, "openvpn_image") %}
+{% do control.set_entrypoint(["/usr/bin/python3", "/usr/local/sbin/openvpn-lab-control"]) %}
+{% do control.set_user(0, 65534) %}
+{% do control.set_network_mode("none") %}
+{% do control.set_read_only(true) %}
+{% do control.add_caps(["CHOWN", "DAC_OVERRIDE", "FOWNER"]) %}
+{% do control.environment.add_env("OPENVPN_LAB_HOST_UID", "568") %}
+{% do control.environment.add_env("OPENVPN_LAB_HOST_GID", "568") %}
+{% do control.add_storage("/var/lib/openvpn", values.storage.vpn_pki) %}
+{% do control.add_storage("/exports", values.storage.exports) %}
+{% do control.add_storage("/tmp", {"type": "tmpfs", "tmpfs_config": {"size": 16}}) %}
+{% do control.healthcheck.set_custom_test(["CMD-SHELL", "/usr/bin/python3 -c 'import json,socket,sys; s=socket.socket(socket.AF_UNIX,socket.SOCK_STREAM); s.settimeout(3); s.connect(\"/exports/control.sock\"); s.sendall((json.dumps({\"operation\":\"health\"})+\"\\\\n\").encode()); r=json.loads(s.makefile(\"rb\").readline()); s.close(); sys.exit(0 if r.get(\"ok\") and r.get(\"available\") else 1)'"]) %}
+{% do control.depends.add_dependency(values.consts.openvpn_container_name, "service_healthy") %}
+{% do portal.depends.add_dependency(values.consts.control_container_name, "service_healthy") %}
+
+{% do tpl.portals.add(values.network.https_port, {"scheme": "https"}) %}
+{% do tpl.notes.add_warning("OpenVPN needs the host TUN device and NET_ADMIN to create a VPN tunnel and apply forwarding inside its isolated container network namespace. The portal does not use the host Docker socket.") %}
+
+{{ tpl.render() | tojson }}

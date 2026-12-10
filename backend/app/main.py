@@ -271,6 +271,7 @@ class ServerRuntimeStatus(BaseModel):
     message: str | None = None
     docker_available: bool = False
     containers: list[DockerContainerStatus] = Field(default_factory=list)
+    container_status_source: Literal["docker", "control_socket"] | None = None
 
 
 LAB_VPN_NETWORK = "10.77.0.0/24"
@@ -1307,7 +1308,7 @@ def list_audit_events(
     )
 
 
-PORTAL_TLS_CERTIFICATE = Path("/etc/ssl/certs/openvpn-manager-dev.crt")
+PORTAL_TLS_CERTIFICATE = Path(os.getenv("OPENVPN_MANAGER_TLS_CERTIFICATE", "/etc/ssl/certs/openvpn-manager-dev.crt"))
 PORTAL_TLS_HELPER = "/usr/local/sbin/openvpn-manager-ssl-apply"
 
 
@@ -1359,14 +1360,33 @@ def update_portal_tls(payload: PortalTlsUpdate, request: Request, user: dict = D
         "dry_run": False,
     })
     try:
+        command = [PORTAL_TLS_HELPER]
+        if os.geteuid() != 0:
+            command = ["/usr/bin/sudo", "-n", PORTAL_TLS_HELPER]
         result = subprocess.run(
-            ["/usr/bin/sudo", "-n", PORTAL_TLS_HELPER],
+            command,
             input=helper_input,
             capture_output=True,
             text=True,
             timeout=45,
             check=False,
-            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+            env={
+                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                "LANG": "C.UTF-8",
+                **{
+                    key: os.environ[key]
+                    for key in (
+                        "OPENVPN_MANAGER_DOCKER_MODE",
+                        "OPENVPN_MANAGER_TLS_CERTIFICATE",
+                        "OPENVPN_MANAGER_TLS_KEY",
+                        "OPENVPN_MANAGER_NGINX_CONFIG",
+                        "OPENVPN_MANAGER_SSL_BACKUP_ROOT",
+                        "OPENVPN_MANAGER_SSL_LOCK_PATH",
+                        "OPENVPN_MANAGER_INTERNAL_HTTPS_PORT",
+                    )
+                    if key in os.environ
+                },
+            },
         )
     except subprocess.TimeoutExpired as error:
         raise HTTPException(status_code=504, detail="La aplicación del certificado superó el tiempo límite.") from error
@@ -1400,6 +1420,24 @@ def update_portal_tls(payload: PortalTlsUpdate, request: Request, user: dict = D
 
 
 def read_lab_container_status() -> tuple[bool, list[dict[str, object]]]:
+    if os.getenv("OPENVPN_MANAGER_DOCKER_MODE", "").strip().lower() in {"1", "true", "yes"}:
+        try:
+            runtime = get_lab_runtime_status()
+        except LabControlError:
+            runtime = {}
+        running = runtime.get("available") is True
+        port = runtime.get("listener_port")
+        protocol = runtime.get("listener_protocol")
+        ports = [f"0.0.0.0:{port}→{port}/{protocol}"] if isinstance(port, int) and protocol in {"udp", "tcp"} else []
+        image = os.getenv("OPENVPN_MANAGER_OPENVPN_IMAGE", "openvpn-manager-openvpn")
+        state = "running" if running else "unavailable"
+        health = "healthy" if running else "unavailable"
+        return True, [
+            {"name": "openvpn-manager-openvpn", "service": "openvpn-lab", "image": image,
+             "state": state, "health": health, "started_at": None, "ports": ports},
+            {"name": "openvpn-manager-control", "service": "openvpn-lab-control", "image": image,
+             "state": state, "health": health, "started_at": None, "ports": []},
+        ]
     try:
         result = subprocess.run(
             ["/usr/bin/sudo", "-n", "/usr/local/sbin/openvpn-manager-container-status"],
@@ -1438,6 +1476,7 @@ def get_server_runtime(user: dict = Depends(current_user)) -> ServerRuntimeStatu
             checked_at=checked_at,
             listener_reconfiguration_ready=lab_reconfiguration_ready(),
             message="No se pudo consultar el servicio OpenVPN.",
+            container_status_source="control_socket" if os.getenv("OPENVPN_MANAGER_DOCKER_MODE", "").strip().lower() in {"1", "true", "yes"} else "docker",
         )
     connected_clients = runtime.get("connected_clients", [])
     if connected_clients:
@@ -1466,6 +1505,7 @@ def get_server_runtime(user: dict = Depends(current_user)) -> ServerRuntimeStatu
         containers=containers,
         checked_at=checked_at,
         listener_reconfiguration_ready=lab_reconfiguration_ready(),
+        container_status_source="control_socket" if os.getenv("OPENVPN_MANAGER_DOCKER_MODE", "").strip().lower() in {"1", "true", "yes"} else "docker",
     )
 
 

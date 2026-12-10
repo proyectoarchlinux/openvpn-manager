@@ -1,0 +1,67 @@
+annotations:
+  min_scale_version: 24.10.2.2
+app_version: v0.1.0
+capabilities:
+- description: Openvpn, Openvpn Control, Portal are able to change file ownership
+    arbitrarily
+  name: CHOWN
+- description: Openvpn, Openvpn Control, Portal are able to bypass file permission
+    checks
+  name: DAC_OVERRIDE
+- description: Openvpn, Openvpn Control, Portal are able to bypass permission checks
+    for file operations
+  name: FOWNER
+- description: Openvpn is able to perform network administration tasks
+  name: NET_ADMIN
+- description: Openvpn, Portal are able to bind to privileged ports (< 1024)
+  name: NET_BIND_SERVICE
+- description: Openvpn, Portal are able to change group ID of processes
+  name: SETGID
+- description: Openvpn, Portal are able to change user ID of processes
+  name: SETUID
+categories:
+- networking
+changelog_url: https://github.com/proyectoarchlinux/openvpn-manager/releases
+date_added: '2026-12-10'
+description: Web portal to manage an individual OpenVPN server, client certificates,
+  profiles and administrators.
+home: https://github.com/proyectoarchlinux/openvpn-manager
+host_mounts:
+- host_path: /dev/net/tun
+icon: https://media.sys.truenas.net/apps/openvpn-manager/icons/icon.svg
+keywords:
+- openvpn
+- vpn
+- certificates
+- networking
+lib_version: 2.3.23
+lib_version_hash: 949ebc23c5cae2ee0782dd88c4a4c7dd41de0f423a298b05806ac925954e07ce
+maintainers:
+- email: dev@truenas.com
+  name: truenas
+  url: https://www.truenas.com/
+name: openvpn-manager
+risks: []
+run_as_context:
+- description: Container [openvpn] runs as root user and group.
+  gid: 0
+  group_name: Host group is [root]
+  uid: 0
+  user_name: Host user is [root]
+- description: Container [openvpn-control] runs as root user and non-root group.
+  gid: 65534
+  group_name: Host group is [nogroup]
+  uid: 0
+  user_name: Host user is [root]
+- description: Container [portal] runs as root user and group.
+  gid: 0
+  group_name: Host group is [root]
+  uid: 0
+  user_name: Host user is [root]
+screenshots: []
+sources:
+- https://apps.truenas.com/catalog/openvpn-manager_community/
+- https://github.com/proyectoarchlinux/openvpn-manager
+title: OpenVPN Manager
+train: community
+version: 1.0.1
