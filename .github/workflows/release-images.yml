@@ -35,7 +35,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: |
-            ghcr.io/proyectoarchlinux/openvpn-manager-portal:${{ github.ref_name }}
+            ghcr.io/proyectoarchlinux/openvpn-manager-portal:${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.sha }}
             ghcr.io/proyectoarchlinux/openvpn-manager-portal:latest
           cache-from: type=gha,scope=portal
           cache-to: type=gha,mode=max,scope=portal
@@ -63,7 +63,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: ${{ startsWith(github.ref, 'refs/tags/') }}
           tags: |
-            ghcr.io/proyectoarchlinux/openvpn-manager-openvpn:${{ github.ref_name }}
+            ghcr.io/proyectoarchlinux/openvpn-manager-openvpn:${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || github.sha }}
             ghcr.io/proyectoarchlinux/openvpn-manager-openvpn:latest
           cache-from: type=gha,scope=openvpn
           cache-to: type=gha,mode=max,scope=openvpn
