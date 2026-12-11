@@ -2,6 +2,37 @@
 
 Portal web autohospedado para administrar un servidor OpenVPN individual. Incluye una interfaz web, una API y servicios gestionados con Docker y systemd.
 
+## Capturas del portal
+
+Vista principal de OpenVPN Manager:
+
+![Resumen del portal](docs/screenshots/resumen.png)
+
+<details>
+<summary>Ver las demás pantallas</summary>
+
+### Servidor VPN
+
+![Configuración y estado del servidor VPN](docs/screenshots/servidor-vpn.png)
+
+### Clientes
+
+![Gestión de clientes y perfiles](docs/screenshots/clientes.png)
+
+### Configuración
+
+![Configuración del certificado HTTPS](docs/screenshots/configuracion.png)
+
+### Auditoría
+
+![Historial de auditoría](docs/screenshots/auditoria.png)
+
+### Usuarios
+
+![Gestión de usuarios administradores](docs/screenshots/usuarios.png)
+
+</details>
+
 ## Instalación nueva en Debian 13
 
 El asistente de instalación prepara el servidor completo. No necesitas instalar Docker, Node.js, Python ni OpenVPN por separado: el asistente instala sus dependencias, compila la aplicación y arranca los servicios.
