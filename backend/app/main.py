@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import closing
 from datetime import datetime, timezone
 import ipaddress
@@ -14,6 +15,8 @@ from fastapi import Depends, FastAPI, HTTPException, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+from app.connectivity import initialize_connectivity_schema, router as connectivity_router
+from app.connectivity_agent import master_heartbeat_worker
 from app.lab_listener import LabListenerUnavailable, reconfigure_lab_listener
 from app.auth import (
     current_user, initialize_auth_schema, record_audit, require_csrf, require_roles, router as auth_router,
@@ -535,7 +538,25 @@ def load_server_config_state(connection: sqlite3.Connection) -> ServerConfigStat
 
 initialize_database()
 initialize_auth_schema()
+initialize_connectivity_schema()
 app.include_router(auth_router)
+app.include_router(connectivity_router)
+
+
+@app.on_event("startup")
+async def start_master_heartbeat_worker() -> None:
+    app.state.master_heartbeat_task = asyncio.create_task(master_heartbeat_worker())
+
+
+@app.on_event("shutdown")
+async def stop_master_heartbeat_worker() -> None:
+    task = getattr(app.state, "master_heartbeat_task", None)
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 @app.get("/api/health", tags=["health"])
