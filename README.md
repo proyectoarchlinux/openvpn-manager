@@ -86,6 +86,16 @@ El instalador configura los servicios de la máquina, pero no cambia el router n
 
 El instalador no sustituye configuraciones personalizadas de Nginx ni reutiliza una base de datos existente. Está destinado a una primera instalación limpia, no a actualizar una instalación ya activa.
 
+## Conexión con OpenVPN Manager Master
+
+Cada instalación individual puede enlazarse a un OpenVPN Manager Master compatible desde **Conexión Master**. Esta opción solo está disponible para administradores.
+
+1. Introduce el nombre de la sede y la URL HTTPS del Master, activa la conexión y guarda.
+2. Genera los datos de emparejamiento y copia el bloque que aparece. El token secreto solo se muestra una vez; impórtalo en el Master y guárdalo de forma segura.
+3. El servidor individual inicia las conexiones HTTPS hacia el Master. No necesita abrir un puerto de administración entrante y el servicio VPN local sigue funcionando si el Master deja de estar disponible.
+
+El certificado HTTPS del Master debe ser de confianza para el servidor individual. Para una autoridad certificadora privada, se puede indicar su certificado de CA al servicio mediante `OPENVPN_MASTER_CA_FILE`. Si se pierde el token, revoca la credencial y crea un emparejamiento nuevo.
+
 ## Desarrollo
 
 Para preparar únicamente las herramientas del anfitrión Debian 13 sin instalar el portal, ejecuta:

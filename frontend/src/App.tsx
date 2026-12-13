@@ -7,11 +7,12 @@ import AdminUsersPage from './AdminUsersPage';
 import AuditPage from './AuditPage';
 import ServerRuntimePage from './ServerRuntimePage';
 import PortalSettingsPage from './PortalSettingsPage';
+import MasterConnectivityPage from './MasterConnectivityPage';
 import LoginPage, { type PortalSession } from './LoginPage';
 import { useConfirm } from './ConfirmDialog';
 
 type ApiState = 'checking' | 'online' | 'offline';
-type Page = 'overview' | 'clients' | 'server' | 'users' | 'audit' | 'settings';
+type Page = 'overview' | 'clients' | 'server' | 'users' | 'audit' | 'settings' | 'master';
 type ClientLoadState = 'idle' | 'loading' | 'ready' | 'error';
 type ClientRecord = {
   id: string;
@@ -73,6 +74,7 @@ function pageFromHash(): Page {
   if (window.location.hash === '#clients') return 'clients';
   if (window.location.hash === '#server') return 'server';
   if (window.location.hash === '#settings') return 'settings';
+  if (window.location.hash === '#master') return 'master';
   if (window.location.hash === '#users') return 'users';
   if (window.location.hash === '#audit') return 'audit';
   return 'overview';
@@ -526,7 +528,7 @@ function App() {
     offline: 'API sin respuesta',
   }[apiState];
   const needsPasswordAuth = passwordAuthEnabled || serverRequiresClientPassword;
-  const pageTitle = page === 'clients' ? 'Clientes' : page === 'server' ? 'Servidor VPN' : page === 'users' ? 'Usuarios' : page === 'audit' ? 'Auditoría' : page === 'settings' ? 'Configuración' : 'Resumen';
+  const pageTitle = page === 'clients' ? 'Clientes' : page === 'server' ? 'Servidor VPN' : page === 'users' ? 'Usuarios' : page === 'audit' ? 'Auditoría' : page === 'settings' ? 'Configuración' : page === 'master' ? 'Conexión Master' : 'Resumen';
 
   async function logout() {
     await fetch('/api/auth/logout', { method: 'POST', headers: { 'X-CSRF-Token': csrfToken } });
@@ -577,6 +579,7 @@ function App() {
           <a className={page === 'server' ? 'nav-link active' : 'nav-link'} href="#server" aria-current={page === 'server' ? 'page' : undefined}>
             <span className="nav-icon" aria-hidden="true">◇</span><span>Servidor VPN</span>
           </a>
+          {currentUser.role === 'admin' && <a className={page === 'master' ? 'nav-link active' : 'nav-link'} href="#master" aria-current={page === 'master' ? 'page' : undefined}><span className="nav-icon" aria-hidden="true">◇</span><span>Conexión Master</span></a>}
           <a className={page === 'clients' ? 'nav-link active' : 'nav-link'} href="#clients" aria-current={page === 'clients' ? 'page' : undefined}>
             <span className="nav-icon" aria-hidden="true">◎</span><span>Clientes</span>
           </a>
@@ -949,6 +952,7 @@ function App() {
           </div>
         ) : (
         page === 'users' ? (currentUser.role === 'admin' ? <AdminUsersPage csrfToken={csrfToken} currentUser={currentUser} /> : <div className="access-denied">Tu cuenta no tiene permiso para gestionar usuarios.</div>) : page === 'audit' ? (currentUser.role === 'admin' ? <AuditPage /> : <div className="access-denied">Tu cuenta no tiene permiso para consultar la auditoría.</div>) : page === 'settings' ? (currentUser.role === 'admin' ? <PortalSettingsPage csrfToken={csrfToken} /> : <div className="access-denied">Tu cuenta no tiene permiso para configurar el acceso web.</div>)
+      : page === 'master' ? (currentUser.role === 'admin' ? <MasterConnectivityPage csrfToken={csrfToken} /> : <div className="access-denied">Tu cuenta no tiene permiso para configurar la conexión con Master.</div>)
       : page === 'server' ? (<><ServerRuntimePage /><ServerConfigPage csrfToken={csrfToken} canEdit={currentUser.role === 'admin'} embedded /></>) : null
       )}
       <footer className="page-footer">
