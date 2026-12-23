@@ -53,7 +53,7 @@ export default function InternalCaPage({ csrfToken }: { csrfToken: string }) {
       </article>
       <article className="panel internal-ca-card"><div className="internal-ca-kicker">02 · SERVIDOR HTTPS</div>
         <h2>Emitir certificado</h2><p>Introduce la IP o el nombre que se usará para acceder al servidor. Puedes añadir varios separados por comas.</p>
-        <label className="master-field"><span>IP o nombres DNS</span><input value={names} onChange={e => setNames(e.target.value)} placeholder="192.168.1.92, servidor.lan" maxLength={1024} /></label>
+        <label className="master-field"><span>IP o nombres DNS</span><input value={names} onChange={e => setNames(e.target.value)} placeholder="192.0.2.10, servidor.example.com" maxLength={1024} /></label>
         <button className="master-button primary" disabled={busy || !info?.configured || !names.trim()} onClick={() => void issue()}>{busy ? 'Emitiendo…' : 'Generar certificado'}</button>
         <p>Después instala el certificado y su clave en HTTPS del servidor correspondiente. Importa la CA pública en Conexión Master de cada sede.</p>
       </article>

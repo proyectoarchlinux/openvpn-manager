@@ -2,7 +2,7 @@
 
 Este Compose levanta un servidor de pruebas separado de la API y de la VM anfitriona. Usa paquetes OpenVPN Community y Easy-RSA de Debian Trixie, crea su propia CA de laboratorio y guarda la PKI en un volumen Docker dedicado. No instala OpenVPN en Debian ni cambia la configuración del servidor de desarrollo.
 
-El servicio solo se inicia al pedir explícitamente el perfil lab. La configuración de ejemplo limita el puerto UDP 1195 a 192.168.1.88; no se configura ningún reenvío en el router. Antes de iniciar, confirma que esa IP siga asignada a ens3 y que no haya otro servicio usando UDP 1195. El acceso a Docker requiere permisos administrativos; el usuario daniel actualmente no tiene permiso directo sobre el socket.
+El servicio solo se inicia al pedir explícitamente el perfil lab. Configura la dirección de escucha y la dirección pública para tu instalación antes de iniciarlo. No se configura ningún reenvío en el router. El acceso a Docker requiere permisos administrativos.
 
 ## Preparación
 
