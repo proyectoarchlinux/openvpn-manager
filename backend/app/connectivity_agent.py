@@ -16,11 +16,26 @@ import urllib.request
 
 from app.auth import connect_database, record_audit
 from app.connectivity import TOKEN_PATH
+from app.master_tls import master_ssl_context, tls_error_message
 from app.vpn_lab import get_server_runtime_status, profile_path_for, profile_exists
 
 logger = logging.getLogger("openvpn_manager.master_heartbeat")
 HEARTBEAT_PATH = "/api/child/v1/heartbeat"
 PROTOCOL_VERSION = 1
+
+class _RejectMasterRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_master_request(request, context, timeout):
+    if not request.full_url.lower().startswith("https://"):
+        raise ValueError("Master requests require HTTPS.")
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=context), _RejectMasterRedirects()
+    )
+    return opener.open(request, timeout=timeout)
+
 
 
 def _active_server_config(connection) -> dict:
@@ -124,6 +139,16 @@ def _client_inventory() -> list[dict]:
     return result
 
 
+def _current_client_profile_bytes(client_id) -> bytes:
+    """Use the same active configuration and refresh path as a local download."""
+    from app.main import download_client_profile
+    response = download_client_profile(client_id, {"username": "Master", "role": "admin"})
+    profile = response.body
+    if not profile or len(profile) > 256 * 1024:
+        raise RuntimeError("El perfil supera el tamaño permitido.")
+    return bytes(profile)
+
+
 def _remote_client_job_result(job: dict) -> dict:
     job_id = str(job.get("id") or "")
     operation = str(job.get("operation") or "")
@@ -139,12 +164,7 @@ def _remote_client_job_result(job: dict) -> dict:
                 return {"success": True, "client_id": str(client_id)}
             from app.main import get_client
             client = get_client(client_id, {"username": "Master", "role": "admin"})
-            profile_path = profile_path_for(client_id)
-            if not profile_exists(client_id):
-                raise RuntimeError("El perfil del cliente ya no está disponible en esta sede.")
-            profile_bytes = profile_path.read_bytes()
-            if len(profile_bytes) > 256 * 1024:
-                raise RuntimeError("El perfil supera el tamaño permitido.")
+            profile_bytes = _current_client_profile_bytes(client_id)
             return {"success": True, "client": client.model_dump(mode="json"),
                     "profile_base64": base64.b64encode(profile_bytes).decode("ascii")}
         if receipt and receipt["status"] == "running":
@@ -169,27 +189,16 @@ def _remote_client_job_result(job: dict) -> dict:
             from app.main import get_client
             client_id = UUID(str((job.get("payload") or {}).get("client_id")))
             client = get_client(client_id, {"username": "Master", "role": "admin"})
-            profile_path = profile_path_for(client_id)
-            if not profile_exists(client_id):
-                raise RuntimeError("El perfil del cliente ya no está disponible en esta sede.")
-            profile_bytes = profile_path.read_bytes()
-            if not profile_bytes or len(profile_bytes) > 256 * 1024:
-                raise RuntimeError("El perfil supera el tamaño permitido.")
+            profile_bytes = _current_client_profile_bytes(client_id)
             with closing(connect_database()) as connection, connection:
                 connection.execute("UPDATE master_job_receipts SET status='succeeded', client_id=?, error_message=NULL, updated_at=? WHERE job_id=?",
                                    (str(client.id), datetime.now(timezone.utc).isoformat(timespec="seconds"), job_id))
             return {"success": True, "client": client.model_dump(mode="json"),
                     "profile_base64": base64.b64encode(profile_bytes).decode("ascii")}
         from app.main import ClientCreate, create_client
-        from app.vpn_lab import profile_path_for as get_profile_path, profile_exists as has_profile
         client_payload = ClientCreate.model_validate(job.get("payload") or {})
         client = create_client(client_payload, {"username": "Master", "role": "admin"}, None)
-        profile_path = get_profile_path(client.id)
-        if not has_profile(client.id):
-            raise RuntimeError("OpenVPN creó el cliente, pero no se encuentra su perfil .ovpn.")
-        profile_bytes = profile_path.read_bytes()
-        if not profile_bytes or len(profile_bytes) > 256 * 1024:
-            raise RuntimeError("El perfil supera el tamaño permitido.")
+        profile_bytes = _current_client_profile_bytes(client.id)
         with closing(connect_database()) as connection, connection:
             connection.execute("UPDATE master_job_receipts SET status='succeeded', client_id=?, error_message=NULL, updated_at=? WHERE job_id=?",
                                (str(client.id), datetime.now(timezone.utc).isoformat(timespec="seconds"), job_id))
@@ -217,11 +226,22 @@ def _send_job_result(master_url: str, token: str, context: ssl.SSLContext, job_i
             headers={"Authorization": "Bearer " + token, "Content-Type": "application/json", "Accept": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(request, context=context, timeout=30) as response:
+        with _open_master_request(request, context=context, timeout=30) as response:
             accepted = json.loads(response.read(4096).decode("utf-8"))
             return response.status == 200 and accepted.get("status") == "accepted"
     except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, ssl.SSLError, OSError, ValueError):
         logger.warning("Could not deliver a Master job result for job %s.", job_id[:8])
+        return False
+
+
+def _is_master_credential_rejection(error: urllib.error.HTTPError) -> bool:
+    """Only invalidate a pairing when the Master explicitly rejects its credential."""
+    if error.code != 401:
+        return False
+    try:
+        body = json.loads(error.read(4096).decode("utf-8"))
+        return isinstance(body, dict) and body.get("detail") == "La credencial no está vinculada a esta instalación."
+    except (OSError, ValueError, UnicodeError):
         return False
 
 
@@ -278,7 +298,7 @@ def send_heartbeat_once() -> bool:
     payload = {
         "instance_id": connectivity["instance_id"],
         "protocol_version": PROTOCOL_VERSION,
-        "individual_version": os.getenv("OPENVPN_MANAGER_VERSION", "0.1.0"),
+        "individual_version": os.getenv("OPENVPN_MANAGER_VERSION", "0.2.0"),
         "service_state": "running" if available else "unknown",
         "vpn_port": port,
         "vpn_protocol": protocol,
@@ -304,9 +324,8 @@ def send_heartbeat_once() -> bool:
     )
     pending_jobs: list[dict] = []
     try:
-        ca_file = os.getenv("OPENVPN_MASTER_CA_FILE")
-        context = ssl.create_default_context(cafile=ca_file or None)
-        with urllib.request.urlopen(request, context=context, timeout=12) as response:
+        context = master_ssl_context()
+        with _open_master_request(request, context=context, timeout=12) as response:
             result = json.loads(response.read(262144).decode("utf-8"))
             if response.status != 200 or result.get("status") != "accepted":
                 logger.warning("Master heartbeat returned an unexpected response (%s).", response.status)
@@ -315,7 +334,7 @@ def send_heartbeat_once() -> bool:
     except urllib.error.HTTPError as error:
         # A 401 before the first successful heartbeat is expected until the
         # administrator imports the one-time pairing block into the Master.
-        if error.code == 401 and connectivity["last_contact_at"]:
+        if connectivity["last_contact_at"] and _is_master_credential_rejection(error):
             with closing(connect_database()) as connection, connection:
                 connection.execute(
                     "UPDATE master_connectivity SET credential_hash = NULL, credential_created_at = NULL, last_contact_at = NULL, updated_at = ? WHERE id = 1 AND credential_hash = ?",
@@ -330,7 +349,7 @@ def send_heartbeat_once() -> bool:
         logger.warning("Master heartbeat was rejected (HTTP %s).", error.code)
         return False
     except (urllib.error.URLError, TimeoutError, ssl.SSLError, OSError, ValueError) as error:
-        logger.warning("Master heartbeat could not be delivered (%s).", type(error).__name__)
+        logger.warning("Master heartbeat could not be delivered: %s", tls_error_message(error))
         return False
 
     for job in pending_jobs[:1]:
@@ -364,4 +383,3 @@ async def master_heartbeat_worker() -> None:
         except Exception as error:
             logger.warning("Master heartbeat worker recovered from an error (%s).", type(error).__name__)
         await asyncio.sleep(interval)
-

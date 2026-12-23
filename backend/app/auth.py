@@ -12,14 +12,16 @@ import sqlite3
 import time
 from contextlib import closing
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-DATABASE_PATH = Path(os.getenv("OPENVPN_MANAGER_DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "openvpn_manager_dev.sqlite3")))
+from app.database import DATABASE_PATH
+from app.server_config_model import ServerConfig
+
+SETUP_TOKEN_PATH = DATABASE_PATH.parent / "setup-token"
 SESSION_COOKIE = "ovpn_manager_session"
 CSRF_COOKIE = "ovpn_manager_csrf"
 SESSION_TTL_SECONDS = 8 * 60 * 60
@@ -60,14 +62,6 @@ def initialize_auth_schema() -> None:
         connection.execute("""CREATE TABLE IF NOT EXISTS admin_audit_events (
             id INTEGER PRIMARY KEY AUTOINCREMENT, actor_username TEXT, event_type TEXT NOT NULL,
             target_username TEXT, details_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
-        )""")
-
-
-        connection.execute("""CREATE TABLE IF NOT EXISTS portal_initial_setup (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            vpn_configured INTEGER NOT NULL DEFAULT 0 CHECK (vpn_configured IN (0, 1)),
-            completed_at TEXT,
-            updated_at TEXT NOT NULL
         )""")
 
 
@@ -127,7 +121,7 @@ def has_users() -> bool:
         return connection.execute("SELECT 1 FROM users LIMIT 1").fetchone() is not None
 
 
-def create_initial_admin(username: str, password: str) -> None:
+def create_initial_admin(username: str, password: str, server_config_json: str | None = None) -> None:
     username = normalize_username(username)
     password_hash = hash_password(password)
     with closing(connect_database()) as connection, connection:
@@ -137,17 +131,20 @@ def create_initial_admin(username: str, password: str) -> None:
         connection.execute("INSERT INTO users (username, password_hash, role, is_active, created_at) VALUES (?, ?, 'admin', 1, ?)",
                            (username, password_hash, utc_now()))
         record_audit(connection, None, "user.bootstrap", username, {"role": "admin"})
-        connection.execute(
-            """
-            INSERT INTO portal_initial_setup (id, vpn_configured, completed_at, updated_at)
-            VALUES (1, 0, NULL, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                vpn_configured = 0,
-                completed_at = NULL,
-                updated_at = excluded.updated_at
-            """,
-            (utc_now(),),
-        )
+        if server_config_json is not None:
+            now = utc_now()
+            connection.execute(
+                """INSERT INTO server_config (id, config_json, updated_at) VALUES (1, ?, ?)
+                   ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json,
+                       updated_at = excluded.updated_at""",
+                (server_config_json, now),
+            )
+            connection.execute(
+                "INSERT INTO server_config_events (event_type, actor, created_at) VALUES ('server_config.saved', ?, ?)",
+                (username, now),
+            )
+            record_audit(connection, username, "server_config.initialized", details={"during_setup": True})
+
 
 
 def current_user(request: Request) -> dict:
@@ -216,8 +213,10 @@ class LoginPayload(BaseModel):
 
 
 class SetupPayload(BaseModel):
+    setup_token: str | None = Field(default=None, max_length=128, repr=False)
     username: str = Field(min_length=3, max_length=64)
     password: str = Field(min_length=12, max_length=128)
+    server_config: ServerConfig = Field(default_factory=ServerConfig)
 
     @field_validator("username")
     @classmethod
@@ -228,6 +227,13 @@ class SetupPayload(BaseModel):
     @classmethod
     def check_password(cls, value: str) -> str:
         return validate_password(value)
+
+    @field_validator("server_config")
+    @classmethod
+    def require_connection_host(cls, value: ServerConfig) -> ServerConfig:
+        if not value.public_host:
+            raise ValueError("Indica la dirección IP o DNS que usarán los perfiles.")
+        return value
 
 
 class UserCreatePayload(BaseModel):
@@ -324,21 +330,35 @@ def setup_first_admin(payload: SetupPayload, request: Request, response: Respons
         proxy_client_host = request.headers.get("x-real-ip", "").strip()
         if proxy_client_host:
             client_host = proxy_client_host
-    if (
-        not _is_private_network_host(client_host)
-        or origin.scheme not in {"http", "https"}
-        or not _origin_matches_request(request, origin)
-    ):
-        raise HTTPException(status_code=403, detail="El alta inicial solo se permite desde este equipo o una red privada del mismo sitio.")
+    try:
+        setup_token = SETUP_TOKEN_PATH.read_text(encoding="ascii").strip()
+    except FileNotFoundError:
+        setup_token = None
+    except (OSError, UnicodeError) as error:
+        raise HTTPException(status_code=503, detail="No se pudo comprobar el código de instalación.") from error
+    if origin.scheme not in {"http", "https"} or not _origin_matches_request(request, origin):
+        raise HTTPException(status_code=403, detail="El origen del alta inicial no es válido.")
+    if setup_token is not None:
+        if origin.scheme != "https" or not setup_token or not secrets.compare_digest(
+            setup_token.encode(), (payload.setup_token or "").encode()
+        ):
+            raise HTTPException(status_code=403, detail="Introduce el código de instalación válido mediante HTTPS.")
+    elif not _is_private_network_host(client_host):
+        raise HTTPException(status_code=403, detail="El alta inicial requiere una red privada o un código de instalación.")
     if has_users():
         raise HTTPException(status_code=409, detail="El administrador inicial ya está creado.")
     try:
-        create_initial_admin(payload.username, payload.password)
+        create_initial_admin(payload.username, payload.password, payload.server_config.model_dump_json())
     except RuntimeError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+    if setup_token is not None:
+        try:
+            SETUP_TOKEN_PATH.unlink(missing_ok=True)
+        except OSError:
+            pass  # The created account permanently closes initial setup.
     token = secrets.token_urlsafe(32)
     csrf_token = secrets.token_urlsafe(24)
     now = int(time.time())
@@ -355,47 +375,6 @@ def setup_first_admin(payload: SetupPayload, request: Request, response: Respons
     return session_payload(user, csrf_token)
 
 
-@router.get("/api/auth/setup/status")
-def get_initial_setup_status(user: dict = Depends(current_user)) -> dict:
-    if user["role"] != "admin":
-        return {"required": False, "vpn_configured": False}
-    with closing(connect_database()) as connection:
-        row = connection.execute(
-            "SELECT vpn_configured, completed_at FROM portal_initial_setup WHERE id = 1"
-        ).fetchone()
-    if row is None:
-        return {"required": False, "vpn_configured": False}
-    return {
-        "required": row["completed_at"] is None,
-        "vpn_configured": bool(row["vpn_configured"]),
-    }
-
-
-@router.post("/api/auth/setup/complete")
-def complete_initial_setup(
-    user: dict = Depends(require_roles("admin")),
-    _: None = Depends(require_csrf),
-) -> dict:
-    completed_at = utc_now()
-    with closing(connect_database()) as connection, connection:
-        row = connection.execute(
-            "SELECT vpn_configured, completed_at FROM portal_initial_setup WHERE id = 1"
-        ).fetchone()
-        if row is None:
-            return {"required": False, "completed": True}
-        if not row["vpn_configured"]:
-            raise HTTPException(
-                status_code=409,
-                detail="Aplica primero la configuración del servidor VPN.",
-            )
-        connection.execute(
-            "UPDATE portal_initial_setup SET completed_at = ?, updated_at = ? WHERE id = 1",
-            (completed_at, completed_at),
-        )
-        record_audit(connection, user["username"], "portal.initial_setup_completed", "portal")
-    return {"required": False, "completed": True}
-
-
 @router.post("/api/auth/login")
 def login(payload: LoginPayload, request: Request, response: Response) -> dict:
     ensure_setup_complete()
@@ -408,13 +387,13 @@ def login(payload: LoginPayload, request: Request, response: Response) -> dict:
         stored_hash = user["password_hash"] if user else hash_password("OpenVPN-Manager-dummy-password")
         valid = verify_password(payload.password, stored_hash)
         if not user or not user["is_active"] or not valid:
+            failures = int(attempt["failures"]) + 1 if attempt else 1
+            locked_until = now + 300 if failures >= 8 else 0
             with connection:
-                failures = int(attempt["failures"]) + 1 if attempt else 1
-                locked_until = now + 300 if failures >= 8 else 0
-            connection.execute("""INSERT INTO auth_login_attempts (username, failures, locked_until) VALUES (?, ?, ?)
+                connection.execute("""INSERT INTO auth_login_attempts (username, failures, locked_until) VALUES (?, ?, ?)
                 ON CONFLICT(username) DO UPDATE SET failures=excluded.failures, locked_until=excluded.locked_until""",
                 (payload.username, failures, locked_until))
-            record_audit(connection, payload.username, "login.failed", payload.username)
+                record_audit(connection, payload.username, "login.failed", payload.username)
             raise HTTPException(status_code=401, detail="Usuario o contraseña incorrectos.")
         token = secrets.token_urlsafe(32)
         csrf_token = secrets.token_urlsafe(24)
@@ -473,9 +452,6 @@ def update_user(user_id: int, payload: UserUpdatePayload, user: dict = Depends(r
             raise HTTPException(status_code=404, detail="No se encontró el usuario.")
         next_role = payload.role or target["role"]
         next_active = payload.is_active if payload.is_active is not None else bool(target["is_active"])
-        if not next_active and target["id"] == user["id"]:
-            connection.rollback()
-            raise HTTPException(status_code=409, detail="No puedes desactivar la cuenta con la que has iniciado sesión.")
         if target["role"] == "admin" and target["is_active"] and (next_role != "admin" or not next_active):
             other_admin = connection.execute("SELECT 1 FROM users WHERE role='admin' AND is_active=1 AND id<>? LIMIT 1", (user_id,)).fetchone()
             if other_admin is None:
@@ -501,42 +477,27 @@ def update_user(user_id: int, payload: UserUpdatePayload, user: dict = Depends(r
 
 @router.delete("/api/admin/users/{user_id}")
 def delete_user(user_id: int, user: dict = Depends(require_csrf)) -> dict:
-    if user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Solo un administrador puede gestionar usuarios.")
-
+    if user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Solo un administrador puede eliminar usuarios.")
+    if user["id"] == user_id:
+        raise HTTPException(status_code=409, detail="No puedes eliminar tu propia cuenta.")
     with closing(connect_database()) as connection:
         connection.execute("BEGIN IMMEDIATE")
-        target = connection.execute(
-            "SELECT id, username, role, is_active FROM users WHERE id = ?",
-            (user_id,),
-        ).fetchone()
+        target = connection.execute("SELECT id, username, role, is_active FROM users WHERE id = ?", (user_id,)).fetchone()
         if target is None:
             connection.rollback()
             raise HTTPException(status_code=404, detail="No se encontró el usuario.")
-        if target["id"] == user["id"]:
-            connection.rollback()
-            raise HTTPException(status_code=409, detail="No puedes eliminar la cuenta con la que has iniciado sesión.")
         if target["role"] == "admin" and target["is_active"]:
-            active_admins = connection.execute(
-                "SELECT COUNT(*) AS total FROM users WHERE role = 'admin' AND is_active = 1"
-            ).fetchone()["total"]
-            if active_admins <= 1:
+            other_admin = connection.execute("SELECT 1 FROM users WHERE role='admin' AND is_active=1 AND id<>? LIMIT 1", (user_id,)).fetchone()
+            if other_admin is None:
                 connection.rollback()
-                raise HTTPException(status_code=409, detail="No puedes eliminar el último administrador activo.")
-
+                raise HTTPException(status_code=409, detail="No puedes eliminar al último administrador activo.")
         connection.execute("DELETE FROM auth_sessions WHERE user_id = ?", (user_id,))
         connection.execute("DELETE FROM auth_login_attempts WHERE username = ?", (target["username"],))
-        record_audit(
-            connection,
-            user["username"],
-            "user.deleted",
-            target["username"],
-            {"role": target["role"], "was_active": bool(target["is_active"])},
-        )
         connection.execute("DELETE FROM users WHERE id = ?", (user_id,))
+        record_audit(connection, user["username"], "user.deleted", target["username"], {"role": target["role"]})
         connection.commit()
-
-    return {"deleted": True, "username": target["username"]}
+    return {"status": "deleted"}
 
 
 @router.get("/api/admin/audit-events")

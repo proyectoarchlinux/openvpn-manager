@@ -43,6 +43,7 @@ done
 command -v docker >/dev/null || fail 'Docker Engine no está instalado.'
 command -v systemctl >/dev/null || fail 'systemd no está disponible.'
 command -v visudo >/dev/null || fail 'sudo no está instalado.'
+command -v openssl >/dev/null || fail 'OpenSSL no está instalado.'
 [ -n "$APP_USER" ] && [ -n "$APP_ROOT" ] && [ -n "$BIND_ADDRESS" ] && [ -n "$REMOTE_HOST" ] && [ -n "$PORT" ] || { usage >&2; fail 'faltan parámetros obligatorios.'; }
 case "$APP_USER" in *[!a-zA-Z0-9_-]*|'') fail 'nombre de usuario no válido.' ;; esac
 case "$APP_UNIT" in *[!a-zA-Z0-9_.@-]*|'') fail 'nombre de servicio no válido.' ;; esac
@@ -143,6 +144,7 @@ install -o root -g root -m 0755 "$APP_ROOT/deploy/scripts/openvpn-manager-lab-wa
 install -o root -g root -m 0644 "$APP_ROOT/deploy/systemd/openvpn-manager-lab.service" /etc/systemd/system/openvpn-manager-lab.service
 install -o root -g root -m 0644 "$APP_ROOT/deploy/tmpfiles.d/openvpn-manager-lab.conf" /etc/tmpfiles.d/openvpn-manager-lab.conf
 install -o root -g root -m 0755 "$APP_ROOT/deploy/scripts/openvpn-manager-container-status" /usr/local/sbin/openvpn-manager-container-status
+install -o root -g root -m 0755 "$APP_ROOT/deploy/scripts/openvpn-manager-ssl-apply" /usr/local/sbin/openvpn-manager-ssl-apply
 install -o root -g root -m 0440 "$APP_ROOT/deploy/sudoers.d/openvpn-manager-lab" /etc/sudoers.d/openvpn-manager-lab
 
 DROPIN_DIR="/etc/systemd/system/$APP_UNIT.d"
@@ -155,6 +157,11 @@ Environment=OPENVPN_LAB_EXPORTS_DIR=$EXPORTS_DIR
 Environment=OPENVPN_LAB_CONTROL_SOCKET=$EXPORTS_DIR/control.sock
 EOF
 chmod 0644 "$DROPIN_DIR/20-openvpn-manager-lab.conf"
+cat > "$DROPIN_DIR/90-openvpn-manager-https.conf" <<'EOF'
+[Service]
+Environment=OPENVPN_COOKIE_SECURE=true
+EOF
+chmod 0644 "$DROPIN_DIR/90-openvpn-manager-https.conf"
 
 visudo -c -f /etc/sudoers.d/openvpn-manager-lab >/dev/null || fail 'la regla sudoers no pasó la validación.'
 systemd-tmpfiles --create /etc/tmpfiles.d/openvpn-manager-lab.conf
@@ -170,6 +177,31 @@ systemctl enable --now "$APP_UNIT"
 if [ "$APP_UNIT" = "openvpn-manager-test.service" ]; then
   command -v nginx >/dev/null || fail 'nginx is not installed.'
   [ -f "$APP_ROOT/deploy/nginx/openvpn-manager-test.conf" ] || fail 'test nginx config is missing.'
+  SSL_CERT_PATH=/etc/ssl/certs/openvpn-manager-dev.crt
+  SSL_KEY_PATH=/etc/ssl/private/openvpn-manager-dev.key
+  mkdir -p /etc/ssl/certs /etc/ssl/private
+  if [ ! -e "$SSL_CERT_PATH" ] && [ ! -e "$SSL_KEY_PATH" ]; then
+    SSL_TMP_DIR=$(mktemp -d /etc/ssl/.openvpn-manager-bootstrap.XXXXXX)
+    trap 'rm -f "$SSL_TMP_DIR/server.key" "$SSL_TMP_DIR/server.crt"; rmdir "$SSL_TMP_DIR" 2>/dev/null || true' EXIT HUP INT TERM
+    SSL_SAN=DNS:localhost,IP:127.0.0.1
+    for SSL_ADDRESS in $(hostname -I 2>/dev/null); do
+      if python3 -c 'import ipaddress,sys; assert ipaddress.ip_address(sys.argv[1]).version == 4' "$SSL_ADDRESS" >/dev/null 2>&1; then
+        SSL_SAN="$SSL_SAN,IP:$SSL_ADDRESS"
+      fi
+    done
+    SSL_CN=$(hostname -f 2>/dev/null || hostname)
+    openssl req -x509 -nodes -newkey rsa:2048 -sha256 -days 365 \
+      -keyout "$SSL_TMP_DIR/server.key" -out "$SSL_TMP_DIR/server.crt" \
+      -subj "/CN=$SSL_CN" -addext "subjectAltName=$SSL_SAN" >/dev/null 2>&1 ||
+      fail 'no se pudo crear el certificado HTTPS inicial.'
+    install -o root -g root -m 0600 "$SSL_TMP_DIR/server.key" "$SSL_KEY_PATH"
+    install -o root -g root -m 0644 "$SSL_TMP_DIR/server.crt" "$SSL_CERT_PATH"
+    rm -f "$SSL_TMP_DIR/server.key" "$SSL_TMP_DIR/server.crt"
+    rmdir "$SSL_TMP_DIR"
+    trap - EXIT HUP INT TERM
+  elif [ ! -f "$SSL_CERT_PATH" ] || [ ! -f "$SSL_KEY_PATH" ]; then
+    fail 'hay un certificado HTTPS incompleto; no se ha sobrescrito ningún archivo.'
+  fi
   [ -f /var/www/openvpn-manager-test/index.html ] || fail 'test frontend is not installed.'
   install -o root -g root -m 0644 "$APP_ROOT/deploy/nginx/openvpn-manager-test.conf" /etc/nginx/sites-available/openvpn-manager-test.conf
   NGINX_AVAILABLE=/etc/nginx/sites-available/openvpn-manager-test.conf
@@ -188,5 +220,6 @@ if [ "$APP_UNIT" = "openvpn-manager-test.service" ]; then
   fi
   nginx -t
   systemctl reload nginx
+  systemctl restart "$APP_UNIT"
 fi
 printf '%s\n' 'Puente instalado. El listener queda en los valores iniciales indicados; las siguientes aplicaciones usan la reconfiguración con reversión automática.'

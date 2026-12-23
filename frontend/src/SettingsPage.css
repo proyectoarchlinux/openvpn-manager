@@ -1,0 +1,27 @@
+.settings-sections { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.settings-sections a {
+  display: flex; align-items: center; gap: 14px; padding: 16px 18px;
+  border: 1px solid #293845; border-radius: 11px; background: #101820; color: #a7bac5;
+}
+.settings-section-icon {
+  display: grid; place-items: center; width: 40px; height: 40px; flex: 0 0 40px;
+  border: 1px solid #28504a; border-radius: 11px; background: #142824; color: #5fe0cb;
+}
+.settings-section-icon svg { width: 21px; height: 21px; }
+.settings-section-copy { display: grid; gap: 3px; min-width: 0; }
+.settings-section-copy strong { font-size: 14px; color: #e0e9ed; }
+.settings-section-copy small { font-size: 12px; color: #8797a4; }
+.settings-section-arrow { margin-left: auto; font-size: 24px; line-height: 1; color: #72938e; }
+.settings-sections a:hover { border-color: #347d70; background: #142824; }
+.settings-sections a:hover .settings-section-arrow { color: #5fe0cb; }
+.settings-sections a:focus-visible, .settings-back:focus-visible { outline: 2px solid #5fe0cb; outline-offset: 3px; }
+.settings-back { display: inline-flex; gap: 8px; align-items: center; color: #90d9ca; font-size: 12px; margin-bottom: 20px; }
+.settings-back:hover { color: #c1fff1; }
+.settings-section > .page-content { padding: 0; width: 100%; }
+.settings-section .page-heading h2 { margin-top: 10px; font-size: clamp(22px, 2.5vw, 27px); font-weight: 600; letter-spacing: -.035em; color: #f1f5f9; }
+.breadcrumbs a { color: #90d9ca; }
+.breadcrumbs a:hover { text-decoration: underline; }
+@media (max-width: 720px) {
+  .breadcrumbs { flex-wrap: wrap; }
+  .settings-sections a { padding: 13px 12px; gap: 10px; }
+}

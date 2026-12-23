@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import re
@@ -13,17 +14,16 @@ import subprocess
 import tempfile
 import threading
 import time
-from datetime import datetime, timezone
 
 
 SOCKET_PATH = Path("/exports/control.sock")
 MANAGEMENT_SOCKET_PATH = Path("/var/lib/openvpn/management.sock")
 SERVER_CONFIG_PATH = Path("/exports/server.conf")
+PKI_PATH = Path("/var/lib/openvpn/pki")
 SERVER_POLICY_PATH = Path("/var/lib/openvpn/manager-policy.conf")
 SERVER_POLICY_BACKUPS = Path("/var/lib/openvpn/policy-backups")
 EXPORTS_PATH = Path("/exports")
 AUTH_PATH = Path("/var/lib/openvpn/pki/client-auth")
-PKI_ISSUED_PATH = Path("/var/lib/openvpn/pki/issued")
 AUTH_HASH_ITERATIONS = 310000
 CLIENT_CREATE = "/usr/local/sbin/openvpn-lab-client-create"
 CLIENT_REVOKE = "/usr/local/sbin/openvpn-lab-client-revoke"
@@ -41,28 +41,28 @@ class RequestError(ValueError):
 
 def validate_common_name(value: object) -> str:
     if not isinstance(value, str) or not COMMON_NAME_PATTERN.fullmatch(value):
-        raise RequestError("Identificador de certificado inválido.")
+        raise RequestError("Identificador de certificado invÃ¡lido.")
     return value
 
 
 def validate_remote_host(value: object) -> str:
     if not isinstance(value, str):
-        raise RequestError("La dirección del servidor no es válida.")
+        raise RequestError("La direcciÃ³n del servidor no es vÃ¡lida.")
     host = value.strip()
     if not host or len(host) > 253 or any(char in host for char in "/\\?#@ "):
-        raise RequestError("La dirección del servidor no es válida.")
+        raise RequestError("La direcciÃ³n del servidor no es vÃ¡lida.")
     try:
         return str(ipaddress.ip_address(host))
     except ValueError:
         if ":" in host:
-            raise RequestError("La dirección del servidor no es válida.")
+            raise RequestError("La direcciÃ³n del servidor no es vÃ¡lida.")
         normalized = host.rstrip(".")
         labels = normalized.split(".")
         if not normalized or any(
             len(label) > 63 or not DNS_LABEL_PATTERN.fullmatch(label)
             for label in labels
         ):
-            raise RequestError("La dirección del servidor no es válida.")
+            raise RequestError("La direcciÃ³n del servidor no es vÃ¡lida.")
         return normalized
 
 
@@ -77,21 +77,21 @@ def run_fixed_command(arguments: list[str], env: dict[str, str]) -> str | None:
             check=False,
         )
     except subprocess.TimeoutExpired as error:
-        raise RequestError("La operación del laboratorio superó el tiempo permitido.") from error
+        raise RequestError("La operaciÃ³n del laboratorio superÃ³ el tiempo permitido.") from error
     if result.returncode == 0:
         return None
     detail = (re.sub(r"[.+*]{32,}", "", result.stderr + "\n" + result.stdout)).strip().replace("\n", " ")
     if not detail:
-        detail = "El script del laboratorio terminó con error."
+        detail = "El script del laboratorio terminÃ³ con error."
     return detail[-240:]
 
 
 def _read_management_line(reader) -> str:
     line = reader.readline(4097)
     if not line:
-        raise RequestError("OpenVPN cerró el canal de administración.")
+        raise RequestError("OpenVPN cerrÃ³ el canal de administraciÃ³n.")
     if len(line) > 4096:
-        raise RequestError("OpenVPN devolvió una línea de estado demasiado larga.")
+        raise RequestError("OpenVPN devolviÃ³ una lÃ­nea de estado demasiado larga.")
     return line.rstrip("\r\n")
 
 
@@ -102,7 +102,7 @@ def _read_management_status(reader) -> list[str]:
         line = _read_management_line(reader)
         total_bytes += len(line.encode("utf-8")) + 1
         if total_bytes > 65536:
-            raise RequestError("El estado de OpenVPN supera el límite permitido.")
+            raise RequestError("El estado de OpenVPN supera el lÃ­mite permitido.")
         if line == "END":
             return lines
         lines.append(line)
@@ -139,7 +139,7 @@ def disconnect_active_client(common_name: str) -> bool:
             with connection.makefile("r", encoding="utf-8", errors="replace") as reader:
                 greeting = _read_management_line(reader)
                 if not greeting.startswith(">INFO:OpenVPN Management Interface Version"):
-                    raise RequestError("OpenVPN no inició el canal de administración esperado.")
+                    raise RequestError("OpenVPN no iniciÃ³ el canal de administraciÃ³n esperado.")
                 connection.sendall(b"status 3\n")
                 status_lines = _read_management_status(reader)
                 if not _client_is_connected(status_lines, common_name):
@@ -154,11 +154,11 @@ def disconnect_active_client(common_name: str) -> bool:
                     if response.startswith("ERROR:"):
                         if "not found" in response.lower():
                             return False
-                        raise RequestError("OpenVPN no pudo cerrar la sesión activa del cliente.")
-                raise RequestError("OpenVPN no confirmó el cierre de la sesión activa.")
+                        raise RequestError("OpenVPN no pudo cerrar la sesiÃ³n activa del cliente.")
+                raise RequestError("OpenVPN no confirmÃ³ el cierre de la sesiÃ³n activa.")
     except (OSError, TimeoutError) as error:
         raise RequestError(
-            "El certificado ya se revocó, pero no se pudo comprobar o cerrar la sesión activa."
+            "El certificado ya se revocÃ³, pero no se pudo comprobar o cerrar la sesiÃ³n activa."
         ) from error
 
 
@@ -166,7 +166,7 @@ def read_runtime_status() -> dict[str, object]:
     try:
         config_text = SERVER_CONFIG_PATH.read_text(encoding="utf-8")
     except (OSError, UnicodeError) as error:
-        raise RequestError("No se pudo leer la configuración del laboratorio.") from error
+        raise RequestError("No se pudo leer la configuraciÃ³n del laboratorio.") from error
 
     directives: dict[str, list[str]] = {}
     for raw_line in config_text.splitlines():
@@ -182,7 +182,7 @@ def read_runtime_status() -> dict[str, object]:
         server_values = directives["server"]
         network = ipaddress.ip_network(f"{server_values[0]}/{server_values[1]}", strict=False)
     except (KeyError, IndexError, ValueError) as error:
-        raise RequestError("La configuración del laboratorio no tiene listener o red VPN válidos.") from error
+        raise RequestError("La configuraciÃ³n del laboratorio no tiene listener o red VPN vÃ¡lidos.") from error
 
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
@@ -191,11 +191,11 @@ def read_runtime_status() -> dict[str, object]:
             with connection.makefile("r", encoding="utf-8", errors="replace") as reader:
                 greeting = _read_management_line(reader)
                 if not greeting.startswith(">INFO:OpenVPN Management Interface Version"):
-                    raise RequestError("OpenVPN no respondió por el canal de administración esperado.")
+                    raise RequestError("OpenVPN no respondiÃ³ por el canal de administraciÃ³n esperado.")
                 connection.sendall(b"status 3\n")
                 status_lines = _read_management_status(reader)
     except (OSError, TimeoutError) as error:
-        raise RequestError("El servicio OpenVPN del laboratorio no está disponible.") from error
+        raise RequestError("El servicio OpenVPN del laboratorio no estÃ¡ disponible.") from error
 
     client_headers = next(
         (line.split("\t")[2:] for line in status_lines if line.startswith("HEADER\tCLIENT_LIST\t")),
@@ -237,7 +237,7 @@ def read_server_policy_status() -> dict[str, object]:
     except FileNotFoundError:
         lines = []
     except (OSError, UnicodeError) as error:
-        raise RequestError("No se pudo leer la política activa del laboratorio.") from error
+        raise RequestError("No se pudo leer la polÃ­tica activa del laboratorio.") from error
 
     dns_servers: list[str] = []
     routes: list[str] = []
@@ -251,17 +251,17 @@ def read_server_policy_status() -> dict[str, object]:
             try:
                 address = ipaddress.ip_address(values[2])
             except ValueError as error:
-                raise RequestError("La política activa contiene un DNS inválido.") from error
+                raise RequestError("La polÃ­tica activa contiene un DNS invÃ¡lido.") from error
             if address.version != 4:
-                raise RequestError("La política activa contiene un DNS no compatible.")
+                raise RequestError("La polÃ­tica activa contiene un DNS no compatible.")
             dns_servers.append(str(address))
         elif len(values) == 3 and values[0] == "route":
             try:
                 network = ipaddress.ip_network(f"{values[1]}/{values[2]}", strict=False)
             except ValueError as error:
-                raise RequestError("La política activa contiene una ruta inválida.") from error
+                raise RequestError("La polÃ­tica activa contiene una ruta invÃ¡lida.") from error
             if network.version != 4 or network.prefixlen == 0:
-                raise RequestError("La política activa contiene una ruta no compatible.")
+                raise RequestError("La polÃ­tica activa contiene una ruta no compatible.")
             routes.append(str(network))
         elif values == ["redirect-gateway", "def1"]:
             full_tunnel = True
@@ -308,7 +308,7 @@ def build_server_policy(payload: dict[str, object]) -> tuple[bytes, list[str], l
 
 def management_signal(signal_name: str) -> None:
     if signal_name not in {"SIGHUP", "SIGUSR1"}:
-        raise RequestError("La señal solicitada no está permitida.")
+        raise RequestError("La seÃ±al solicitada no estÃ¡ permitida.")
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
             connection.settimeout(4)
@@ -316,14 +316,14 @@ def management_signal(signal_name: str) -> None:
             with connection.makefile("r", encoding="utf-8", errors="replace") as reader:
                 greeting = _read_management_line(reader)
                 if not greeting.startswith(">INFO:OpenVPN Management Interface Version"):
-                    raise RequestError("OpenVPN no respondió por el canal de administración esperado.")
+                    raise RequestError("OpenVPN no respondiÃ³ por el canal de administraciÃ³n esperado.")
                 connection.sendall(f"signal {signal_name}\n".encode("ascii"))
                 try:
                     response = _read_management_line(reader)
                 except (OSError, TimeoutError, RequestError):
                     return
                 if response.startswith("ERROR:"):
-                    raise RequestError("OpenVPN rechazó la recarga de configuración.")
+                    raise RequestError("OpenVPN rechazÃ³ la recarga de configuraciÃ³n.")
     except (OSError, TimeoutError) as error:
         raise RequestError("No se pudo ordenar la recarga al laboratorio OpenVPN.") from error
 
@@ -381,22 +381,22 @@ def apply_server_policy(payload: dict[str, object]) -> dict[str, object]:
         or not 1 <= runtime["listener_port"] <= 65535
         or not isinstance(runtime.get("vpn_network"), str)
     ):
-        raise RequestError("OpenVPN no informa un listener y una red válidos.")
+        raise RequestError("OpenVPN no informa un listener y una red vÃ¡lidos.")
     connected = int(runtime.get("active_clients") or 0)
     if connected and payload.get("confirm_disconnect") is not True:
-        raise RequestError(f"Hay {connected} clientes conectados. Confirma la interrupción para aplicar cambios.")
+        raise RequestError(f"Hay {connected} clientes conectados. Confirma la interrupciÃ³n para aplicar cambios.")
 
     try:
         info = SERVER_POLICY_PATH.lstat()
         if not stat.S_ISREG(info.st_mode):
-            raise RequestError("El archivo de política no es un archivo regular.")
+            raise RequestError("El archivo de polÃ­tica no es un archivo regular.")
         old_content = SERVER_POLICY_PATH.read_bytes()
     except FileNotFoundError:
         old_content = b"# Initial laboratory policy.\n"
     except OSError as error:
-        raise RequestError("No se pudo guardar una copia de la política actual.") from error
+        raise RequestError("No se pudo guardar una copia de la polÃ­tica actual.") from error
     if old_content == new_content:
-        return {"ok": True, "changed": False, "message": "La política ya estaba aplicada."}
+        return {"ok": True, "changed": False, "message": "La polÃ­tica ya estaba aplicada."}
 
     SERVER_POLICY_BACKUPS.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(SERVER_POLICY_BACKUPS, 0o700)
@@ -411,11 +411,11 @@ def apply_server_policy(payload: dict[str, object]) -> dict[str, object]:
         time.sleep(1)
         recovered = wait_for_runtime(25)
         if recovered is None:
-            raise RequestError("OpenVPN no confirmó el arranque con la nueva política.")
+            raise RequestError("OpenVPN no confirmÃ³ el arranque con la nueva polÃ­tica.")
         return {
             "ok": True,
             "changed": True,
-            "message": "La política se aplicó y OpenVPN volvió a responder.",
+            "message": "La polÃ­tica se aplicÃ³ y OpenVPN volviÃ³ a responder.",
             "backup_created": True,
             "pushed_dns_servers": dns_servers,
             "pushed_routes": routes,
@@ -430,10 +430,10 @@ def apply_server_policy(payload: dict[str, object]) -> dict[str, object]:
                 pass
             restored = wait_for_runtime(30)
         except Exception as rollback_error:
-            raise RequestError("Falló el cambio y no se pudo completar la restauración automática; requiere revisión del laboratorio.") from rollback_error
+            raise RequestError("FallÃ³ el cambio y no se pudo completar la restauraciÃ³n automÃ¡tica; requiere revisiÃ³n del laboratorio.") from rollback_error
         if restored is None:
-            raise RequestError("Falló el cambio. La copia anterior se restauró, pero OpenVPN aún no ha vuelto a responder.") from error
-        raise RequestError("La nueva política no inició correctamente. Se restauró la configuración anterior y OpenVPN volvió a responder.") from error
+            raise RequestError("FallÃ³ el cambio. La copia anterior se restaurÃ³, pero OpenVPN aÃºn no ha vuelto a responder.") from error
+        raise RequestError("La nueva polÃ­tica no iniciÃ³ correctamente. Se restaurÃ³ la configuraciÃ³n anterior y OpenVPN volviÃ³ a responder.") from error
 
 
 def validate_profile_options(payload: dict[str, object]) -> tuple[list[str], list[ipaddress.IPv4Network], str]:
@@ -441,19 +441,19 @@ def validate_profile_options(payload: dict[str, object]) -> tuple[list[str], lis
     route_values = payload.get("routes", [])
     internet_routing = payload.get("internet_routing", "split")
     if not isinstance(dns_values, list) or len(dns_values) > 8:
-        raise RequestError("La lista DNS del perfil no es válida.")
+        raise RequestError("La lista DNS del perfil no es vÃ¡lida.")
     if not isinstance(route_values, list) or len(route_values) > 32:
-        raise RequestError("La lista de rutas del perfil no es válida.")
+        raise RequestError("La lista de rutas del perfil no es vÃ¡lida.")
     if not isinstance(internet_routing, str) or internet_routing not in {"split", "full_tunnel"}:
-        raise RequestError("El modo de salida a Internet no es válido.")
+        raise RequestError("El modo de salida a Internet no es vÃ¡lido.")
     dns_servers: list[str] = []
     for value in dns_values:
         if not isinstance(value, str):
-            raise RequestError("Cada DNS debe ser una dirección IPv4.")
+            raise RequestError("Cada DNS debe ser una direcciÃ³n IPv4.")
         try:
             address = ipaddress.ip_address(value)
         except ValueError as error:
-            raise RequestError("Cada DNS debe ser una dirección IPv4 válida.") from error
+            raise RequestError("Cada DNS debe ser una direcciÃ³n IPv4 vÃ¡lida.") from error
         if address.version != 4:
             raise RequestError("El laboratorio actual solo admite DNS IPv4.")
         dns_servers.append(str(address))
@@ -481,9 +481,9 @@ def write_client_auth(
     common_name: str, username: str, password: str, *, overwrite: bool = False
 ) -> Path:
     if not username or len(username) > 64 or any(ord(char) < 32 or ord(char) == 127 for char in username):
-        raise RequestError("El usuario no es válido.")
+        raise RequestError("El usuario no es vÃ¡lido.")
     if not 12 <= len(password) <= 128 or any(ord(char) < 32 or ord(char) == 127 for char in password):
-        raise RequestError("La contraseña debe tener entre 12 y 128 caracteres y no incluir saltos de línea.")
+        raise RequestError("La contraseÃ±a debe tener entre 12 y 128 caracteres y no incluir saltos de lÃ­nea.")
 
     AUTH_PATH.mkdir(mode=0o710, parents=True, exist_ok=True)
     os.chown(AUTH_PATH, 0, 65534)
@@ -582,7 +582,7 @@ def _profile_with_auth_prompt(common_name: str) -> tuple[Path, bytes, bytes, os.
             words = stripped.split()
             if words[0].lower() == "auth-user-pass":
                 if len(words) != 1:
-                    raise RequestError("El perfil contiene una configuración auth-user-pass no compatible.")
+                    raise RequestError("El perfil contiene una configuraciÃ³n auth-user-pass no compatible.")
                 if has_auth_prompt:
                     continue
                 has_auth_prompt = True
@@ -606,7 +606,7 @@ def update_client_credentials(common_name: str, username: str, password: str) ->
             _atomic_write_profile(profile, original_profile, profile_info)
         except OSError as rollback_error:
             raise RequestError(
-                "No se pudo completar el cambio y el perfil requiere revisión manual."
+                "No se pudo completar el cambio y el perfil requiere revisiÃ³n manual."
             ) from rollback_error
         raise error
 
@@ -616,51 +616,25 @@ def update_client_credentials(common_name: str, username: str, password: str) ->
         return None
 
 
-DEFAULT_DATA_CIPHERS = ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"]
-SUPPORTED_DATA_CIPHERS = set(DEFAULT_DATA_CIPHERS)
-
-def validate_client_profile_options(payload: dict[str, object]) -> tuple[str, list[str], int, int, int]:
-    tls_min_version = payload.get("tls_min_version", "1.2")
-    if type(tls_min_version) is not str or tls_min_version not in {"1.2", "1.3"}:
-        raise RequestError("La versión TLS mínima no es compatible.")
-    data_ciphers = payload.get("data_ciphers", DEFAULT_DATA_CIPHERS)
-    if (not isinstance(data_ciphers, list) or not 1 <= len(data_ciphers) <= 3
-            or any(type(cipher) is not str or cipher not in SUPPORTED_DATA_CIPHERS for cipher in data_ciphers)
-            or len(set(data_ciphers)) != len(data_ciphers)):
-        raise RequestError("La lista de cifrados del perfil no es válida.")
-    def bounded_integer(name: str, default: int, minimum: int, maximum: int) -> int:
-        value = payload.get(name, default)
-        if type(value) is not int or not minimum <= value <= maximum:
-            raise RequestError("Un tiempo o límite de reconexión no es válido.")
-        return value
-    connect_timeout = bounded_integer("connect_timeout", 120, 5, 120)
-    retry_interval = bounded_integer("connect_retry_interval", 5, 1, 60)
-    retry_max = bounded_integer("connect_retry_max", 0, 0, 600)
-    return tls_min_version, data_ciphers, connect_timeout, retry_interval, retry_max
-
-
-def read_certificate_expiry(common_name: str) -> str:
-    certificate_path = PKI_ISSUED_PATH / f"{common_name}.crt"
+def _certificate_not_after(certificate_path: Path) -> datetime:
     try:
         result = subprocess.run(
-            ["openssl", "x509", "-in", str(certificate_path), "-noout", "-enddate"],
+            ["/usr/bin/openssl", "x509", "-in", str(certificate_path), "-noout", "-enddate"],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=5,
             check=False,
+            env={"PATH": "/usr/bin:/bin"},
         )
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise RequestError("No se pudo leer la caducidad del certificado emitido.") from error
-    if result.returncode != 0:
-        raise RequestError("No se pudo leer la caducidad del certificado emitido.")
-    match = re.fullmatch(r"notAfter=(.+)", result.stdout.strip())
-    if match is None:
-        raise RequestError("OpenSSL devolvió una fecha de caducidad no reconocida.")
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RequestError("No se pudo comprobar la fecha de caducidad del certificado.") from error
+    match = re.fullmatch(r"notAfter=(.+)", result.stdout.strip()) if result.returncode == 0 else None
+    if not match:
+        raise RequestError("No se pudo comprobar la fecha de caducidad del certificado.")
     try:
-        expires_at = datetime.strptime(match.group(1), "%b %d %H:%M:%S %Y GMT").replace(tzinfo=timezone.utc)
+        return datetime.strptime(match.group(1), "%b %d %H:%M:%S %Y %Z").replace(tzinfo=timezone.utc)
     except ValueError as error:
-        raise RequestError("OpenSSL devolvió una fecha de caducidad no válida.") from error
-    return expires_at.isoformat()
+        raise RequestError("La CA devolviÃ³ una fecha de caducidad no vÃ¡lida.") from error
 
 
 def issue_profile(
@@ -669,22 +643,16 @@ def issue_profile(
     dns_servers: list[str],
     routes: list[ipaddress.IPv4Network],
     internet_routing: str,
+    certificate_validity_mode: str = "indefinite",
+    certificate_validity_days: int | None = None,
     auth_username: str | None = None,
     auth_password: str | None = None,
-    *,
-    tls_min_version: str = "1.2",
-    data_ciphers: list[str] | None = None,
-    connect_timeout: int = 120,
-    connect_retry_interval: int = 5,
-    connect_retry_max: int = 0,
-    certificate_validity_mode: str = "days",
-    certificate_validity_days: int = 365,
 ) -> str:
     profile = EXPORTS_PATH / f"{common_name}.ovpn"
     if profile.exists() or profile.is_symlink():
         raise RequestError("Ya existe un perfil para ese cliente.")
     if (auth_username is None) != (auth_password is None):
-        raise RequestError("Debes proporcionar usuario y contraseña juntos.")
+        raise RequestError("Debes proporcionar usuario y contraseÃ±a juntos.")
     env = os.environ.copy()
     runtime = read_runtime_status()
     listener_port = runtime.get("listener_port")
@@ -695,33 +663,38 @@ def issue_profile(
         or not 1 <= listener_port <= 65535
         or listener_protocol not in {"udp", "tcp"}
     ):
-        raise RequestError("OpenVPN no informa un listener válido para el perfil.")
+        raise RequestError("OpenVPN no informa un listener vÃ¡lido para el perfil.")
+    if certificate_validity_mode not in {"days", "indefinite"}:
+        raise RequestError("La modalidad de caducidad no es vÃ¡lida.")
+    if certificate_validity_mode == "days":
+        if type(certificate_validity_days) is not int or not 1 <= certificate_validity_days <= 36500:
+            raise RequestError("La duraciÃ³n debe estar entre 1 y 36500 dÃ­as.")
+        ca_not_after = _certificate_not_after(PKI_PATH / "ca.crt")
+        remaining_seconds = (ca_not_after - datetime.now(timezone.utc)).total_seconds()
+        if certificate_validity_days * 86400 > remaining_seconds:
+            raise RequestError("La duraciÃ³n solicitada supera la vigencia restante de la CA.")
+        env["EASYRSA_CERT_EXPIRE"] = str(certificate_validity_days)
+    else:
+        if certificate_validity_days is not None:
+            raise RequestError("No envÃ­es duraciÃ³n en dÃ­as para usar la vigencia de la CA.")
+        env.pop("EASYRSA_CERT_EXPIRE", None)
     env["OPENVPN_LAB_REMOTE_HOST"] = remote_host
     env["OPENVPN_LAB_PORT"] = str(listener_port)
     env["OPENVPN_LAB_PROTOCOL"] = str(listener_protocol)
-    env["OPENVPN_LAB_DATA_CIPHERS"] = ":".join(data_ciphers or DEFAULT_DATA_CIPHERS)
-    env["OPENVPN_LAB_CERT_VALIDITY_MODE"] = certificate_validity_mode
-    if certificate_validity_mode == "days":
-        env["OPENVPN_LAB_CERT_VALIDITY_DAYS"] = str(certificate_validity_days)
     error = run_fixed_command([CLIENT_CREATE, common_name], env)
     if error:
         raise RequestError(error)
 
     auth_record: Path | None = None
     try:
+        certificate_expires_at = _certificate_not_after(PKI_PATH / "issued" / f"{common_name}.crt")
         info = profile.lstat()
         if not stat.S_ISREG(info.st_mode):
             raise RequestError("El archivo de perfil generado no es regular.")
-        certificate_expires_at = read_certificate_expiry(common_name)
         if auth_username is not None and auth_password is not None:
             auth_record = write_client_auth(common_name, auth_username, auth_password)
 
-        additions: list[str] = [
-            f"tls-version-min {tls_min_version}",
-            f"connect-timeout {connect_timeout}",
-            f"connect-retry {connect_retry_interval}",
-            f"connect-retry-max {connect_retry_max}",
-        ]
+        additions: list[str] = []
         if auth_username is not None:
             additions.append("auth-user-pass")
         if internet_routing == "full_tunnel":
@@ -735,10 +708,9 @@ def issue_profile(
                 profile_file.write("\n# Opciones seleccionadas en OpenVPN Manager\n")
                 profile_file.write("\n".join(additions) + "\n")
         os.chmod(profile, 0o600)
-        uid = int(os.getenv("OPENVPN_LAB_HOST_UID", "1000"))
-        gid = int(os.getenv("OPENVPN_LAB_HOST_GID", "1000"))
+        uid = int(os.getenv("OPENVPN_LAB_HOST_UID") or "1000")
+        gid = int(os.getenv("OPENVPN_LAB_HOST_GID") or "1000")
         os.chown(profile, uid, gid)
-        return certificate_expires_at
     except Exception as error:
         profile.unlink(missing_ok=True)
         if auth_record is not None:
@@ -746,22 +718,15 @@ def issue_profile(
         cleanup_error = run_fixed_command([CLIENT_REVOKE, common_name], os.environ.copy())
         if cleanup_error:
             raise RequestError(
-                "No se pudo completar el perfil y el certificado requiere revisión del laboratorio."
+                "No se pudo completar el perfil y el certificado requiere revisiÃ³n del laboratorio."
             ) from error
         if isinstance(error, RequestError):
             raise error
         raise RequestError("No se pudo preparar el perfil de laboratorio.") from error
+    return certificate_expires_at.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def refresh_profile(
-    common_name: str,
-    remote_host: str,
-    tls_min_version: str = "1.2",
-    data_ciphers: list[str] | None = None,
-    connect_timeout: int = 120,
-    connect_retry_interval: int = 5,
-    connect_retry_max: int = 0,
-) -> bool:
+def refresh_profile(common_name: str, remote_host: str) -> bool:
     remote_host = validate_remote_host(remote_host)
     runtime = read_runtime_status()
     listener_port = runtime.get("listener_port")
@@ -772,7 +737,7 @@ def refresh_profile(
         or not 1 <= listener_port <= 65535
         or listener_protocol not in {"udp", "tcp"}
     ):
-        raise RequestError("OpenVPN no informa un listener válido para el perfil.")
+        raise RequestError("OpenVPN no informa un listener vÃ¡lido para el perfil.")
     client_protocol = "tcp-client" if listener_protocol == "tcp" else "udp"
 
     dns_servers, routes, internet_routing = validate_profile_options(
@@ -790,7 +755,7 @@ def refresh_profile(
     if not stat.S_ISREG(info.st_mode):
         raise RequestError("El archivo de perfil del cliente no es regular.")
     if info.st_size > 1024 * 1024:
-        raise RequestError("El perfil del cliente supera el tamaño permitido.")
+        raise RequestError("El perfil del cliente supera el tamaÃ±o permitido.")
     try:
         original = profile.read_bytes()
         text = original.decode("utf-8")
@@ -809,21 +774,21 @@ def refresh_profile(
         closing = re.fullmatch(r"</([A-Za-z0-9_-]+)>", stripped)
         if inline_block is not None:
             if opening:
-                raise RequestError("El perfil contiene bloques en línea anidados.")
+                raise RequestError("El perfil contiene bloques en lÃ­nea anidados.")
             if closing:
                 if closing.group(1).lower() != inline_block:
-                    raise RequestError("El perfil contiene un bloque en línea incompleto.")
+                    raise RequestError("El perfil contiene un bloque en lÃ­nea incompleto.")
                 inline_block = None
             output.append(line)
             continue
         if closing:
-            raise RequestError("El perfil contiene un bloque en línea incompleto.")
+            raise RequestError("El perfil contiene un bloque en lÃ­nea incompleto.")
         if opening:
             inline_block = opening.group(1).lower()
             output.append(line)
             continue
         if stripped.startswith("<") or stripped.startswith("</"):
-            raise RequestError("El perfil contiene un marcador en línea no válido.")
+            raise RequestError("El perfil contiene un marcador en lÃ­nea no vÃ¡lido.")
         if stripped == marker:
             continue
         if stripped and not stripped.startswith(("#", ";")):
@@ -841,7 +806,7 @@ def refresh_profile(
                 continue
             if directive == "auth-user-pass":
                 if len(words) != 1:
-                    raise RequestError("El perfil contiene una autenticación de usuario no compatible.")
+                    raise RequestError("El perfil contiene una autenticaciÃ³n de usuario no compatible.")
                 use_password_auth = True
                 continue
             if directive in {"redirect-gateway", "route"}:
@@ -851,9 +816,9 @@ def refresh_profile(
         output.append(line)
 
     if inline_block is not None:
-        raise RequestError("El perfil contiene un bloque en línea incompleto.")
+        raise RequestError("El perfil contiene un bloque en lÃ­nea incompleto.")
     if remote_count != 1 or protocol_count != 1:
-        raise RequestError("El perfil no contiene un único destino y protocolo compatibles.")
+        raise RequestError("El perfil no contiene un Ãºnico destino y protocolo compatibles.")
 
     managed_options: list[str] = []
     if use_password_auth:
@@ -869,7 +834,7 @@ def refresh_profile(
     output.extend(["", marker, *managed_options])
     updated = ("\n".join(output) + "\n").encode("utf-8")
     if len(updated) > 1024 * 1024:
-        raise RequestError("El perfil actualizado supera el tamaño permitido.")
+        raise RequestError("El perfil actualizado supera el tamaÃ±o permitido.")
     changed = updated != original
     if changed:
         _atomic_write_profile(profile, updated, info)
@@ -890,10 +855,10 @@ def revoke_profile(common_name: str) -> None:
     try:
         profile.unlink(missing_ok=True)
     except OSError as error:
-        raise RequestError("El certificado se revocó, pero no se pudo retirar el perfil descargable.") from error
+        raise RequestError("El certificado se revocÃ³, pero no se pudo retirar el perfil descargable.") from error
     if session_error is not None:
         raise RequestError(
-            "El certificado se revocó y el perfil se retiró, pero no se pudo confirmar la desconexión de la sesión activa."
+            "El certificado se revocÃ³ y el perfil se retirÃ³, pero no se pudo confirmar la desconexiÃ³n de la sesiÃ³n activa."
         ) from session_error
 
 
@@ -911,62 +876,47 @@ def execute_request(payload: object) -> dict[str, object]:
     if operation == "issue":
         remote_host = validate_remote_host(payload.get("remote_host"))
         dns_servers, routes, internet_routing = validate_profile_options(payload)
-        tls_min_version, data_ciphers, connect_timeout, retry_interval, retry_max = validate_client_profile_options(payload)
         auth_username = payload.get("auth_username")
         auth_password = payload.get("auth_password")
-        if auth_username is not None and not isinstance(auth_username, str):
-            raise RequestError("El usuario no es válido.")
-        if auth_password is not None and not isinstance(auth_password, str):
-            raise RequestError("La contraseña no es válida.")
-        validity_mode = payload.get("certificate_validity_mode", "days")
-        validity_days = payload.get("certificate_validity_days", 365)
+        validity_mode = payload.get("certificate_validity_mode", "indefinite")
+        validity_days = payload.get("certificate_validity_days")
         if validity_mode not in {"days", "indefinite"}:
-            raise RequestError("La caducidad del certificado no es válida.")
-        if validity_mode == "days" and (type(validity_days) is not int or not 1 <= validity_days <= 36500):
-            raise RequestError("La duración debe estar entre 1 y 36.500 días.")
-        certificate_expires_at = issue_profile(
+            raise RequestError("La modalidad de caducidad no es vÃ¡lida.")
+        if validity_mode == "days":
+            if type(validity_days) is not int or not 1 <= validity_days <= 36500:
+                raise RequestError("La duraciÃ³n debe estar entre 1 y 36500 dÃ­as.")
+        elif validity_days is not None:
+            raise RequestError("No envÃ­es duraciÃ³n en dÃ­as para usar la vigencia de la CA.")
+        if auth_username is not None and not isinstance(auth_username, str):
+            raise RequestError("El usuario no es vÃ¡lido.")
+        if auth_password is not None and not isinstance(auth_password, str):
+            raise RequestError("La contraseÃ±a no es vÃ¡lida.")
+        expires_at = issue_profile(
             common_name,
             remote_host,
             dns_servers,
             routes,
             internet_routing,
+            certificate_validity_mode=validity_mode,
+            certificate_validity_days=validity_days,
             auth_username=auth_username,
             auth_password=auth_password,
-            tls_min_version=tls_min_version,
-            data_ciphers=data_ciphers,
-            connect_timeout=connect_timeout,
-            connect_retry_interval=retry_interval,
-            connect_retry_max=retry_max,
-            certificate_validity_mode=validity_mode,
-            certificate_validity_days=validity_days if validity_mode == "days" else 365,
         )
-        return {
-            "ok": True,
-            "message": "Certificado y perfil emitidos.",
-            "certificate_expires_at": certificate_expires_at,
-        }
+        return {"ok": True, "certificate_expires_at": expires_at,
+                "message": "Certificado y perfil de laboratorio emitidos."}
     if operation == "refresh_profile":
         remote_host = validate_remote_host(payload.get("remote_host"))
-        tls_min_version, data_ciphers, connect_timeout, retry_interval, retry_max = validate_client_profile_options(payload)
-        changed = refresh_profile(
-            common_name,
-            remote_host,
-            tls_min_version=tls_min_version,
-            data_ciphers=data_ciphers,
-            connect_timeout=connect_timeout,
-            connect_retry_interval=retry_interval,
-            connect_retry_max=retry_max,
-        )
+        changed = refresh_profile(common_name, remote_host)
         return {
             "ok": True,
             "changed": changed,
-            "message": "El perfil refleja el listener y la política activos.",
+            "message": "El perfil refleja el listener y la polÃ­tica activos.",
         }
     if operation == "set_auth":
         auth_username = payload.get("auth_username")
         auth_password = payload.get("auth_password")
         if not isinstance(auth_username, str) or not isinstance(auth_password, str):
-            raise RequestError("Debes proporcionar un usuario y una contraseña válidos.")
+            raise RequestError("Debes proporcionar un usuario y una contraseÃ±a vÃ¡lidos.")
         session_terminated = update_client_credentials(common_name, auth_username, auth_password)
         return {
             "ok": True,
@@ -975,8 +925,8 @@ def execute_request(payload: object) -> dict[str, object]:
         }
     if operation == "revoke":
         revoke_profile(common_name)
-        return {"ok": True, "message": "Certificado revocado; se cerró la sesión activa si existía y se retiró el perfil descargable."}
-    raise RequestError("Operación de laboratorio no permitida.")
+        return {"ok": True, "message": "Certificado revocado; se cerrÃ³ la sesiÃ³n activa si existÃ­a y se retirÃ³ el perfil descargable."}
+    raise RequestError("OperaciÃ³n de laboratorio no permitida.")
 
 
 class ControlRequestHandler(socketserver.StreamRequestHandler):
@@ -994,7 +944,7 @@ class ControlRequestHandler(socketserver.StreamRequestHandler):
                 with OPERATION_LOCK:
                     response = execute_request(payload)
         except (UnicodeDecodeError, json.JSONDecodeError):
-            response = {"ok": False, "message": "La solicitud no es JSON válido."}
+            response = {"ok": False, "message": "La solicitud no es JSON vÃ¡lido."}
         except (RequestError, ValueError, OSError) as error:
             response = {"ok": False, "message": str(error)[:300]}
         except Exception:
@@ -1027,11 +977,15 @@ def remove_stale_socket() -> None:
 
 def main() -> None:
     EXPORTS_PATH.mkdir(parents=True, exist_ok=True)
+    exports_gid = os.getenv("OPENVPN_LAB_EXPORTS_GID")
+    if exports_gid is not None:
+        os.chown(EXPORTS_PATH, 0, int(exports_gid))
+        os.chmod(EXPORTS_PATH, 0o750)
     remove_stale_socket()
     server = socketserver.ThreadingUnixStreamServer(str(SOCKET_PATH), ControlRequestHandler)
     server.daemon_threads = True
-    uid = int(os.getenv("OPENVPN_LAB_HOST_UID", "1000"))
-    gid = int(os.getenv("OPENVPN_LAB_HOST_GID", "1000"))
+    uid = int(os.getenv("OPENVPN_LAB_HOST_UID") or "1000")
+    gid = int(os.getenv("OPENVPN_LAB_HOST_GID") or "1000")
     os.chmod(SOCKET_PATH, 0o660)
     os.chown(SOCKET_PATH, uid, gid)
     print("Control aislado de laboratorio listo en /exports/control.sock", flush=True)

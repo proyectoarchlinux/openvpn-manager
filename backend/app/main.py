@@ -9,15 +9,20 @@ import re
 import sqlite3
 import subprocess
 from typing import Literal
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Request, status
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, SecretStr, field_validator
 
+from app.database import DATABASE_PATH
 from app.connectivity import initialize_connectivity_schema, router as connectivity_router
 from app.connectivity_agent import master_heartbeat_worker
 from app.lab_listener import LabListenerUnavailable, reconfigure_lab_listener
+from app.server_config_model import ServerConfig
+from app.tls_control import apply_container_certificate
+from app.internal_ca import router as internal_ca_router
 from app.auth import (
     current_user, initialize_auth_schema, record_audit, require_csrf, require_roles, router as auth_router,
 )
@@ -36,16 +41,18 @@ from app.vpn_lab import (
     apply_server_policy as apply_lab_server_policy,
 )
 
-DATABASE_PATH = Path(os.getenv("OPENVPN_MANAGER_DB_PATH", str(Path(__file__).resolve().parent.parent / "data" / "openvpn_manager_dev.sqlite3")))
-
 API_DOCS_ENABLED = os.getenv("OPENVPN_MANAGER_API_DOCS", "false").strip().lower() in {"1", "true", "yes"}
+
 app = FastAPI(
-    title="OpenVPN Manager API",
-    version="0.1.0",
-    description="API for managing the OpenVPN Manager portal and server.",
     docs_url="/docs" if API_DOCS_ENABLED else None,
-    redoc_url=None,
+    redoc_url="/redoc" if API_DOCS_ENABLED else None,
     openapi_url="/openapi.json" if API_DOCS_ENABLED else None,
+    title="OpenVPN Manager API",
+    version="0.2.0",
+    description=(
+        "API local de desarrollo. Mantiene un borrador de servidor y una política "
+        "activable para perfiles nuevos; el listener del laboratorio permanece aislado."
+    ),
 )
 
 
@@ -59,8 +66,8 @@ class ClientCreate(BaseModel):
     use_password_auth: bool = False
     username: str | None = Field(default=None, max_length=64)
     password: SecretStr | None = Field(default=None, repr=False)
-    certificate_validity_mode: Literal["days", "indefinite"] = "days"
-    certificate_validity_days: int = Field(default=365, ge=1, le=36500)
+    certificate_validity_mode: Literal["days", "indefinite"] = "indefinite"
+    certificate_validity_days: int | None = Field(default=None, ge=1, le=36500)
 
 
 class PortalTlsUpdate(BaseModel):
@@ -76,6 +83,7 @@ class ClientRecord(BaseModel):
     created_at: datetime
     username_auth_enabled: bool = False
     username: str | None = None
+    certificate_status: Literal["active", "revoked", "expired"] | None = None
     certificate_validity_mode: Literal["days", "indefinite"] | None = None
     certificate_validity_days: int | None = None
     certificate_expires_at: datetime | None = None
@@ -90,7 +98,6 @@ class ClientEventRecord(BaseModel):
     client_name: str | None = None
 
 class ClientCredentialsUpdate(BaseModel):
-
     username: str = Field(min_length=1, max_length=64)
     password: SecretStr = Field(repr=False)
 
@@ -140,94 +147,6 @@ class ClientProfilePreview(BaseModel):
     server_config_active: bool = False
 
 
-class ServerConfig(BaseModel):
-    server_name: str = Field(default="Servidor individual", min_length=1, max_length=64)
-    public_host: str = Field(default="", max_length=253)
-    protocol: Literal["udp", "tcp"] = "udp"
-    port: int = Field(default=1194, ge=1, le=65535)
-    vpn_network: str = Field(default="")
-    dns_servers: list[str] = Field(default_factory=list, max_length=8)
-    routes: list[str] = Field(default_factory=list, max_length=32)
-    internet_routing: Literal["split", "full_tunnel"] = "split"
-    authentication: Literal["certificate_only", "certificate_and_password"] = "certificate_only"
-    tls_min_version: Literal["1.2", "1.3"] = "1.2"
-    data_ciphers: list[Literal["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"]] = Field(
-        default_factory=lambda: ["AES-256-GCM", "AES-128-GCM", "CHACHA20-POLY1305"],
-        min_length=1,
-        max_length=3,
-    )
-    connect_timeout: int = Field(default=120, ge=5, le=120)
-    connect_retry_interval: int = Field(default=5, ge=1, le=60)
-    connect_retry_max: int = Field(default=0, ge=0, le=600)
-
-    @field_validator("data_ciphers")
-    @classmethod
-    def validate_unique_data_ciphers(cls, values: list[str]) -> list[str]:
-        if len(values) != len(set(values)):
-            raise ValueError("No se puede repetir un cifrado.")
-        return values
-
-    @field_validator("server_name")
-    @classmethod
-    def clean_server_name(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise ValueError("El nombre del servidor no puede estar vacio.")
-        return value
-
-    @field_validator("public_host")
-    @classmethod
-    def validate_public_host(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            return value
-        if "://" in value or any(char in value for char in "/\\?#@ "):
-            raise ValueError("Usa solo una direccion IP o un nombre DNS, sin protocolo ni ruta.")
-        try:
-            ipaddress.ip_address(value)
-            return value
-        except ValueError:
-            host = value.rstrip(".")
-            labels = host.split(".")
-            valid_label = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
-            if len(host) > 253 or not labels or any(not valid_label.fullmatch(label) or len(label) > 63 for label in labels):
-                raise ValueError("Introduce una IP valida o un nombre DNS valido.")
-            return host
-
-    @field_validator("vpn_network")
-    @classmethod
-    def validate_vpn_network(cls, value: str) -> str:
-        value = value.strip()
-        if not value:
-            return value
-        try:
-            return str(ipaddress.ip_network(value, strict=False))
-        except ValueError as error:
-            raise ValueError("La red VPN debe usar formato CIDR, por ejemplo 10.8.0.0/24.") from error
-
-    @field_validator("dns_servers")
-    @classmethod
-    def validate_dns_servers(cls, values: list[str]) -> list[str]:
-        normalized: list[str] = []
-        for value in values:
-            try:
-                normalized.append(str(ipaddress.ip_address(value.strip())))
-            except ValueError as error:
-                raise ValueError("Cada DNS debe ser una direccion IP valida.") from error
-        return list(dict.fromkeys(normalized))
-
-    @field_validator("routes")
-    @classmethod
-    def validate_routes(cls, values: list[str]) -> list[str]:
-        normalized: list[str] = []
-        for value in values:
-            try:
-                normalized.append(str(ipaddress.ip_network(value.strip(), strict=False)))
-            except ValueError as error:
-                raise ValueError("Cada ruta debe usar una red valida en formato CIDR.") from error
-        return list(dict.fromkeys(normalized))
-
-
 class ServerConfigState(BaseModel):
     config: ServerConfig = Field(default_factory=ServerConfig)
     saved: bool = False
@@ -243,7 +162,6 @@ class ApplyServerConfigRequest(BaseModel):
 
 class DockerContainerStatus(BaseModel):
     name: str
-    service: str | None = None
     image: str | None = None
     state: str
     health: str | None = None
@@ -274,20 +192,30 @@ class ServerRuntimeStatus(BaseModel):
     message: str | None = None
     docker_available: bool = False
     containers: list[DockerContainerStatus] = Field(default_factory=list)
+    container_status_source: Literal["docker", "control_socket"] | None = None
 
 
 LAB_VPN_NETWORK = "10.77.0.0/24"
 
 
 def lab_reconfiguration_ready() -> bool:
-    return all(
-        path.is_file()
-        for path in (
-            Path("/etc/systemd/system/openvpn-manager-lab-reconfigure.service"),
-            Path("/etc/sudoers.d/openvpn-manager-lab"),
-            Path("/usr/local/libexec/openvpn-manager-lab-reconfigure"),
+    # The API user cannot traverse /etc/sudoers.d. Ask sudo about the
+    # specific allowed command without starting the service.
+    try:
+        if not (
+            Path("/etc/systemd/system/openvpn-manager-lab-reconfigure.service").is_file()
+            and os.access("/usr/local/libexec/openvpn-manager-lab-reconfigure", os.X_OK)
+            and Path("/run/openvpn-manager").is_dir()
+        ):
+            return False
+        result = subprocess.run(
+            ["/usr/bin/sudo", "-n", "-l", "/usr/bin/systemctl", "start",
+             "openvpn-manager-lab-reconfigure.service"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=3, check=False,
         )
-    ) and Path("/run/openvpn-manager").is_dir()
+        return result.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def lab_configuration_blockers(config: ServerConfig, saved: bool) -> list[str]:
@@ -300,7 +228,7 @@ def lab_configuration_blockers(config: ServerConfig, saved: bool) -> list[str]:
         try:
             validate_lab_remote_host(config.public_host)
         except ValueError:
-            blockers.append("El servidor VPN admite una dirección IPv4 o un nombre DNS válido.")
+            blockers.append("El laboratorio admite una dirección IPv4 o un nombre DNS válido.")
     try:
         vpn_network = ipaddress.ip_network(config.vpn_network, strict=False)
         private_ranges = (
@@ -318,7 +246,7 @@ def lab_configuration_blockers(config: ServerConfig, saved: bool) -> list[str]:
     if config.internet_routing == "full_tunnel" and not config.dns_servers:
         blockers.append("La salida de Internet por VPN requiere al menos un DNS.")
     if any(ipaddress.ip_address(address).version != 4 for address in config.dns_servers):
-        blockers.append("El servidor VPN solo admite servidores DNS IPv4.")
+        blockers.append("El laboratorio solo admite servidores DNS IPv4.")
     for route_value in config.routes:
         try:
             route = ipaddress.ip_network(route_value, strict=False)
@@ -326,10 +254,10 @@ def lab_configuration_blockers(config: ServerConfig, saved: bool) -> list[str]:
             blockers.append("Cada ruta debe ser una red IPv4 válida.")
             break
         if route.version != 4 or route.prefixlen == 0:
-            blockers.append("Las rutas configuradas deben ser IPv4 y no pueden reemplazar la ruta predeterminada.")
+            blockers.append("Las rutas del laboratorio deben ser IPv4 y no pueden reemplazar la ruta predeterminada.")
             break
         if route.overlaps(vpn_network):
-            blockers.append("Una ruta no puede solaparse con la red VPN configurada.")
+            blockers.append("Una ruta no puede solaparse con la red VPN del laboratorio.")
             break
     return blockers
 
@@ -421,7 +349,6 @@ def initialize_database() -> None:
                 )
                 """
             )
-
             credential_columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(client_credentials)")
             }
@@ -494,11 +421,7 @@ def initialize_database() -> None:
 
 
 def client_from_row(row: sqlite3.Row) -> ClientRecord:
-    keys = row.keys()
-    username = row["auth_username"] if "auth_username" in keys else None
-    validity_mode = row["certificate_validity_mode"] if "certificate_validity_mode" in keys else None
-    validity_days = row["certificate_validity_days"] if "certificate_validity_days" in keys else None
-    expires_at = row["certificate_expires_at"] if "certificate_expires_at" in keys else None
+    username = row["auth_username"] if "auth_username" in row.keys() else None
     return ClientRecord(
         id=UUID(row["id"]),
         name=row["name"],
@@ -507,9 +430,10 @@ def client_from_row(row: sqlite3.Row) -> ClientRecord:
         created_at=datetime.fromisoformat(row["created_at"]),
         username_auth_enabled=username is not None,
         username=username,
-        certificate_validity_mode=validity_mode,
-        certificate_validity_days=validity_days,
-        certificate_expires_at=datetime.fromisoformat(expires_at) if expires_at else None,
+        certificate_status=row["certificate_status"] if "certificate_status" in row.keys() else None,
+        certificate_validity_mode=row["certificate_validity_mode"] if "certificate_validity_mode" in row.keys() else None,
+        certificate_validity_days=row["certificate_validity_days"] if "certificate_validity_days" in row.keys() else None,
+        certificate_expires_at=(datetime.fromisoformat(row["certificate_expires_at"].replace("Z", "+00:00")) if "certificate_expires_at" in row.keys() and row["certificate_expires_at"] else None),
     )
 
 
@@ -540,23 +464,8 @@ initialize_database()
 initialize_auth_schema()
 initialize_connectivity_schema()
 app.include_router(auth_router)
+app.include_router(internal_ca_router)
 app.include_router(connectivity_router)
-
-
-@app.on_event("startup")
-async def start_master_heartbeat_worker() -> None:
-    app.state.master_heartbeat_task = asyncio.create_task(master_heartbeat_worker())
-
-
-@app.on_event("shutdown")
-async def stop_master_heartbeat_worker() -> None:
-    task = getattr(app.state, "master_heartbeat_task", None)
-    if task is not None:
-        task.cancel()
-        try:
-            await task
-        except asyncio.CancelledError:
-            pass
 
 
 @app.get("/api/health", tags=["health"])
@@ -569,7 +478,7 @@ def health_check() -> dict[str, str]:
     response_model=list[ClientRecord],
     tags=["clients"],
     summary="Listar registros de clientes",
-    description="Devuelve registros de clientes; no representa clientes conectados a una VPN.",
+    description="Devuelve registros de desarrollo; no representa clientes conectados a una VPN.",
 )
 def list_clients(user: dict = Depends(current_user)) -> list[ClientRecord]:
     with closing(open_database()) as connection:
@@ -577,12 +486,13 @@ def list_clients(user: dict = Depends(current_user)) -> list[ClientRecord]:
             """
             SELECT c.id, c.name, c.state, c.mode, c.created_at,
                    a.username AS auth_username,
-                   cc.validity_mode AS certificate_validity_mode,
-                   cc.validity_days AS certificate_validity_days,
-                   cc.expires_at AS certificate_expires_at
+                   cred.status AS certificate_status,
+                   cred.validity_mode AS certificate_validity_mode,
+                   cred.validity_days AS certificate_validity_days,
+                   cred.expires_at AS certificate_expires_at
             FROM clients AS c
             LEFT JOIN client_login_auth AS a ON a.client_id = c.id
-            LEFT JOIN client_credentials AS cc ON cc.client_id = c.id
+            LEFT JOIN client_credentials AS cred ON cred.client_id = c.id
             ORDER BY c.created_at DESC, c.id ASC
             """
         ).fetchall()
@@ -619,8 +529,8 @@ def overview_summary(_user: dict = Depends(current_user)) -> dict[str, int]:
     response_model=ClientRecord,
     status_code=status.HTTP_201_CREATED,
     tags=["clients"],
-    summary="Crear un cliente VPN",
-    description="Emite el certificado individual y conserva el perfil .ovpn protegido.",
+    summary="Crear un cliente en el laboratorio OpenVPN",
+    description="Emite un certificado de prueba individual y guarda su perfil .ovpn en el laboratorio aislado.",
 )
 def create_client(payload: ClientCreate, user: dict = Depends(require_roles("admin", "operator")), _: None = Depends(require_csrf)) -> ClientRecord:
     name = payload.name.strip()
@@ -672,6 +582,12 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
             detail="La configuración del servidor exige usuario y contraseña. Activa esta opción y completa ambos campos.",
         )
 
+    if payload.certificate_validity_mode == "days":
+        if payload.certificate_validity_days is None:
+            raise HTTPException(status_code=422, detail="Indica la duración del certificado en días.")
+    elif payload.certificate_validity_days is not None:
+        raise HTTPException(status_code=422, detail="No envíes duración si usas la vigencia predeterminada de la CA.")
+
     client = ClientRecord(
         id=uuid4(),
         name=name,
@@ -681,7 +597,7 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
     )
     actor = str(user.get("username") or user.get("id") or "admin")
     try:
-        issue_result = issue_lab_client(
+        issued = issue_lab_client(
             client.id,
             config.public_host,
             dns_servers=config.dns_servers,
@@ -689,11 +605,6 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
             internet_routing=config.internet_routing,
             auth_username=auth_username,
             auth_password=auth_password,
-            tls_min_version=config.tls_min_version,
-            data_ciphers=config.data_ciphers,
-            connect_timeout=config.connect_timeout,
-            connect_retry_interval=config.connect_retry_interval,
-            connect_retry_max=config.connect_retry_max,
             certificate_validity_mode=payload.certificate_validity_mode,
             certificate_validity_days=payload.certificate_validity_days,
         )
@@ -702,18 +613,21 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
     except LabControlError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
 
-    expires_at_value = issue_result.get("certificate_expires_at")
-    if not isinstance(expires_at_value, str):
-        raise HTTPException(status_code=502, detail="El servicio OpenVPN no devolvió la fecha de caducidad del certificado.")
+    expires_value = issued.get("certificate_expires_at")
+    if not isinstance(expires_value, str):
+        try:
+            revoke_lab_client(client.id)
+        except LabControlError:
+            pass
+        raise HTTPException(status_code=502, detail="El servicio OpenVPN no devolvió la fecha real de caducidad.")
     try:
-        expires_at = datetime.fromisoformat(expires_at_value)
+        expires_at = datetime.fromisoformat(expires_value.replace("Z", "+00:00"))
     except ValueError as error:
-        raise HTTPException(status_code=502, detail="El servicio OpenVPN devolvió una fecha de caducidad no válida.") from error
-    client = client.model_copy(update={
-        "certificate_validity_mode": payload.certificate_validity_mode,
-        "certificate_validity_days": payload.certificate_validity_days if payload.certificate_validity_mode == "days" else None,
-        "certificate_expires_at": expires_at,
-    })
+        raise HTTPException(status_code=502, detail="El servicio OpenVPN devolvió una fecha de caducidad inválida.") from error
+    client.certificate_status = "active"
+    client.certificate_validity_mode = payload.certificate_validity_mode
+    client.certificate_validity_days = payload.certificate_validity_days
+    client.certificate_expires_at = expires_at
 
     common_name = common_name_for(client.id)
     try:
@@ -729,14 +643,7 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
                 )
                 connection.execute(
                     "INSERT INTO client_credentials (client_id, common_name, status, issued_at, validity_mode, validity_days, expires_at) VALUES (?, ?, 'active', ?, ?, ?, ?)",
-                    (
-                        str(client.id),
-                        common_name,
-                        client.created_at.isoformat(),
-                        client.certificate_validity_mode,
-                        client.certificate_validity_days,
-                        client.certificate_expires_at.isoformat() if client.certificate_expires_at else None,
-                    ),
+                    (str(client.id), common_name, client.created_at.isoformat(), payload.certificate_validity_mode, payload.certificate_validity_days, expires_value),
                 )
                 connection.execute(
                     "INSERT INTO client_credential_events (client_id, client_name, event_type, actor, created_at) VALUES (?, ?, 'client.profile_issued', ?, ?)",
@@ -753,7 +660,7 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
         except LabControlError as revoke_error:
             raise HTTPException(
                 status_code=502,
-                detail="Se emitió un perfil pero no se pudo completar el registro; requiere revisión manual.",
+                detail="Se emitió un perfil pero no se pudo completar el registro; requiere revisión del laboratorio.",
             ) from revoke_error
         raise HTTPException(status_code=409, detail="Ya existe un registro con ese nombre.") from error
     return client
@@ -762,7 +669,7 @@ def create_client(payload: ClientCreate, user: dict = Depends(require_roles("adm
     "/api/clients/{client_id}",
     response_model=ClientRecord,
     tags=["clients"],
-    summary="Consultar un cliente VPN",
+    summary="Consultar un cliente de desarrollo",
     description="Devuelve el registro local. No accede a certificados ni al servicio OpenVPN.",
 )
 def get_client(client_id: UUID, user: dict = Depends(current_user)) -> ClientRecord:
@@ -771,12 +678,13 @@ def get_client(client_id: UUID, user: dict = Depends(current_user)) -> ClientRec
             """
             SELECT c.id, c.name, c.state, c.mode, c.created_at,
                    a.username AS auth_username,
-                   cc.validity_mode AS certificate_validity_mode,
-                   cc.validity_days AS certificate_validity_days,
-                   cc.expires_at AS certificate_expires_at
+                   cred.status AS certificate_status,
+                   cred.validity_mode AS certificate_validity_mode,
+                   cred.validity_days AS certificate_validity_days,
+                   cred.expires_at AS certificate_expires_at
             FROM clients AS c
             LEFT JOIN client_login_auth AS a ON a.client_id = c.id
-            LEFT JOIN client_credentials AS cc ON cc.client_id = c.id
+            LEFT JOIN client_credentials AS cred ON cred.client_id = c.id
             WHERE c.id = ?
             """,
             (str(client_id),),
@@ -818,7 +726,7 @@ def update_client_credentials(
     if row["mode"] != "development":
         raise HTTPException(
             status_code=409,
-            detail="Solo se pueden actualizar credenciales en clientes VPN.",
+            detail="Solo se pueden actualizar credenciales en clientes del laboratorio.",
         )
     if row["status"] != "active":
         raise HTTPException(
@@ -866,13 +774,9 @@ def update_client_credentials(
             updated_row = connection.execute(
                 """
                 SELECT c.id, c.name, c.state, c.mode, c.created_at,
-                       a.username AS auth_username,
-                   cc.validity_mode AS certificate_validity_mode,
-                   cc.validity_days AS certificate_validity_days,
-                   cc.expires_at AS certificate_expires_at
+                       a.username AS auth_username
                 FROM clients AS c
                 LEFT JOIN client_login_auth AS a ON a.client_id = c.id
-            LEFT JOIN client_credentials AS cc ON cc.client_id = c.id
                 WHERE c.id = ?
                 """,
                 (str(client_id),),
@@ -888,8 +792,8 @@ def update_client_credentials(
     "/api/clients/{client_id}",
     response_model=ClientEventRecord,
     tags=["clients"],
-    summary="Revocar y eliminar un cliente VPN",
-    description="Revoca el certificado del cliente, retira su perfil descargable y conserva la auditoría.",
+    summary="Revocar y eliminar un cliente del laboratorio",
+    description="Revoca el certificado de laboratorio, retira su perfil descargable y conserva la auditoría.",
 )
 def delete_client(client_id: UUID, user: dict = Depends(require_roles("admin", "operator")), _: None = Depends(require_csrf)) -> ClientEventRecord:
     with closing(open_database()) as connection:
@@ -902,7 +806,7 @@ def delete_client(client_id: UUID, user: dict = Depends(require_roles("admin", "
     if row is None:
         raise HTTPException(status_code=404, detail="No existe un cliente con ese identificador.")
     if row["mode"] != "development":
-        raise HTTPException(status_code=409, detail="Solo se pueden eliminar clientes VPN.")
+        raise HTTPException(status_code=409, detail="Solo se pueden eliminar clientes de desarrollo.")
 
     actor = str(user.get("username") or user.get("id") or "admin")
     if credential is not None and credential["status"] == "active":
@@ -922,7 +826,7 @@ def delete_client(client_id: UUID, user: dict = Depends(require_roles("admin", "
             if current is None:
                 raise HTTPException(status_code=404, detail="El cliente ya no existe.")
             if current["mode"] != "development":
-                raise HTTPException(status_code=409, detail="Solo se pueden eliminar clientes VPN.")
+                raise HTTPException(status_code=409, detail="Solo se pueden eliminar clientes de desarrollo.")
 
             current_credential = connection.execute(
                 "SELECT status FROM client_credentials WHERE client_id = ?", (str(client_id),)
@@ -963,7 +867,7 @@ def delete_client(client_id: UUID, user: dict = Depends(require_roles("admin", "
     "/api/client-deletions",
     response_model=list[ClientEventRecord],
     tags=["clients"],
-    summary="Consultar las bajas y revocaciones recientes de clientes VPN",
+    summary="Consultar las bajas y revocaciones recientes de clientes de desarrollo",
     description="Devuelve las bajas y revocaciones conservadas en la auditoría local.",
 )
 def list_client_deletions(user: dict = Depends(current_user)) -> list[ClientEventRecord]:
@@ -1002,7 +906,7 @@ def list_client_deletions(user: dict = Depends(current_user)) -> list[ClientEven
     response_model=ClientProfilePreview,
     tags=["clients"],
     summary="Consultar la vista previa del perfil de conexión",
-    description="Indica si el servidor VPN puede entregar el perfil .ovpn y qué opciones del borrador aún no aplica.",
+    description="Indica si el laboratorio puede entregar el perfil .ovpn y qué opciones del borrador aún no aplica.",
 )
 def get_client_profile_preview(
     client_id: UUID, user: dict = Depends(current_user)
@@ -1027,7 +931,7 @@ def get_client_profile_preview(
     if client is None:
         raise HTTPException(status_code=404, detail="No existe un cliente con ese identificador.")
     if client["mode"] != "development":
-        raise HTTPException(status_code=409, detail="La vista previa solo está disponible para clientes VPN.")
+        raise HTTPException(status_code=409, detail="La vista previa solo está disponible para clientes de desarrollo.")
 
     saved = config_row is not None
     config = ServerConfig.model_validate_json(config_row["config_json"]) if saved else ServerConfig()
@@ -1078,11 +982,11 @@ def profile_download_filename(client_name: str) -> str:
 @app.get(
     "/api/clients/{client_id}/profile",
     tags=["clients"],
-    summary="Descargar el perfil .ovpn del cliente",
+    summary="Descargar el perfil .ovpn del laboratorio",
 )
 def download_client_profile(
     client_id: UUID, user: dict = Depends(require_roles("admin", "operator"))
-) -> FileResponse:
+) -> Response:
     with closing(open_database()) as connection:
         client = connection.execute(
             "SELECT name, mode FROM clients WHERE id = ?", (str(client_id),)
@@ -1106,15 +1010,7 @@ def download_client_profile(
     if not profile_exists(client_id):
         raise HTTPException(status_code=404, detail="No se encuentra el perfil .ovpn de este cliente.")
     try:
-        refresh_lab_client_profile(
-            client_id,
-            config.public_host,
-            tls_min_version=config.tls_min_version,
-            data_ciphers=config.data_ciphers,
-            connect_timeout=config.connect_timeout,
-            connect_retry_interval=config.connect_retry_interval,
-            connect_retry_max=config.connect_retry_max,
-        )
+        refresh_lab_client_profile(client_id, config.public_host)
     except LabControlUnavailable as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except LabControlError as error:
@@ -1122,19 +1018,35 @@ def download_client_profile(
             status_code=502,
             detail="No se pudo actualizar el perfil con la configuración activa: " + str(error),
         ) from error
-    return FileResponse(
-        path=profile_path,
+    try:
+        profile_content = profile_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise HTTPException(
+            status_code=500, detail="No se pudo leer el perfil del cliente."
+        ) from error
+
+    download_filename = profile_download_filename(client["name"])
+    fallback_filename = re.sub(r"[^A-Za-z0-9._-]", "_", download_filename)
+    content_disposition = (
+        f'attachment; filename="{fallback_filename}"; '
+        f"filename*=UTF-8''{quote(download_filename, safe='')}"
+    )
+    return Response(
+        content=profile_content,
         media_type="application/x-openvpn-profile",
-        filename=profile_download_filename(client["name"]),
-        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+        headers={
+            "Content-Disposition": content_disposition,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 @app.get(
     "/api/clients/{client_id}/events",
     response_model=list[ClientEventRecord],
     tags=["clients"],
-    summary="Consultar la actividad de un cliente VPN",
-    description="Devuelve eventos locales de auditoría, incluso si el cliente ya fue eliminado.",
+    summary="Consultar la actividad de un cliente de desarrollo",
+    description="Devuelve eventos locales de auditoría, incluso si el registro de desarrollo ya fue eliminado.",
 )
 def list_client_events(client_id: UUID, user: dict = Depends(current_user)) -> list[ClientEventRecord]:
     with closing(open_database()) as connection:
@@ -1328,7 +1240,7 @@ def list_audit_events(
     )
 
 
-PORTAL_TLS_CERTIFICATE = Path("/etc/ssl/certs/openvpn-manager-dev.crt")
+PORTAL_TLS_CERTIFICATE = Path(os.getenv("OPENVPN_MANAGER_TLS_CERTIFICATE", "/etc/ssl/certs/openvpn-manager-dev.crt"))
 PORTAL_TLS_HELPER = "/usr/local/sbin/openvpn-manager-ssl-apply"
 
 
@@ -1367,7 +1279,7 @@ def read_portal_tls_certificate() -> dict:
 
 @app.get("/api/settings/ssl", tags=["portal_settings"])
 def get_portal_tls_status(user: dict = Depends(require_roles("admin"))) -> dict:
-    return {"https_enabled": True, "https_port": int(os.getenv("OPENVPN_MANAGER_HTTPS_PORT", "443")), "certificate": read_portal_tls_certificate()}
+    return {"https_enabled": True, "certificate": read_portal_tls_certificate()}
 
 
 @app.post("/api/settings/ssl", tags=["portal_settings"])
@@ -1380,14 +1292,33 @@ def update_portal_tls(payload: PortalTlsUpdate, request: Request, user: dict = D
         "dry_run": False,
     })
     try:
-        result = subprocess.run(
-            ["/usr/bin/sudo", "-n", PORTAL_TLS_HELPER],
+        command = [PORTAL_TLS_HELPER]
+        if os.geteuid() != 0:
+            command = ["/usr/bin/sudo", "-n", PORTAL_TLS_HELPER]
+        result = apply_container_certificate(helper_input) if os.getenv("OPENVPN_MANAGER_DOCKER_MODE") == "1" else subprocess.run(
+            command,
             input=helper_input,
             capture_output=True,
             text=True,
             timeout=45,
             check=False,
-            env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+            env={
+                "PATH": "/usr/sbin:/usr/bin:/sbin:/bin",
+                "LANG": "C.UTF-8",
+                **{
+                    key: os.environ[key]
+                    for key in (
+                        "OPENVPN_MANAGER_DOCKER_MODE",
+                        "OPENVPN_MANAGER_TLS_CERTIFICATE",
+                        "OPENVPN_MANAGER_TLS_KEY",
+                        "OPENVPN_MANAGER_NGINX_CONFIG",
+                        "OPENVPN_MANAGER_SSL_BACKUP_ROOT",
+                        "OPENVPN_MANAGER_SSL_LOCK_PATH",
+                        "OPENVPN_MANAGER_INTERNAL_HTTPS_PORT",
+                    )
+                    if key in os.environ
+                },
+            },
         )
     except subprocess.TimeoutExpired as error:
         raise HTTPException(status_code=504, detail="La aplicación del certificado superó el tiempo límite.") from error
@@ -1417,10 +1348,28 @@ def update_portal_tls(payload: PortalTlsUpdate, request: Request, user: dict = D
             },
         )
         connection.commit()
-    return {"ok": True, "https_port": int(os.getenv("OPENVPN_MANAGER_HTTPS_PORT", "443")), "certificate": certificate, "backup_id": helper_result.get("backup_id")}
+    return {"ok": True, "certificate": certificate, "backup_id": helper_result.get("backup_id")}
 
 
 def read_lab_container_status() -> tuple[bool, list[dict[str, object]]]:
+    if os.getenv("OPENVPN_MANAGER_DOCKER_MODE", "").strip().lower() in {"1", "true", "yes"}:
+        try:
+            runtime = get_lab_runtime_status()
+        except LabControlError:
+            runtime = {}
+        running = runtime.get("available") is True
+        port = runtime.get("listener_port")
+        protocol = runtime.get("listener_protocol")
+        ports = [f"0.0.0.0:{port}→{port}/{protocol}"] if isinstance(port, int) and protocol in {"udp", "tcp"} else []
+        image = os.getenv("OPENVPN_MANAGER_OPENVPN_IMAGE", "openvpn-manager-openvpn")
+        state = "running" if running else "unavailable"
+        health = "healthy" if running else "unavailable"
+        return True, [
+            {"name": "openvpn-manager-openvpn", "service": "openvpn-lab", "image": image,
+             "state": state, "health": health, "started_at": None, "ports": ports},
+            {"name": "openvpn-manager-control", "service": "openvpn-lab-control", "image": image,
+             "state": state, "health": health, "started_at": None, "ports": []},
+        ]
     try:
         result = subprocess.run(
             ["/usr/bin/sudo", "-n", "/usr/local/sbin/openvpn-manager-container-status"],
@@ -1444,7 +1393,7 @@ def read_lab_container_status() -> tuple[bool, list[dict[str, object]]]:
     "/api/server/runtime",
     response_model=ServerRuntimeStatus,
     tags=["server configuration"],
-    summary="Consultar el estado real del servidor OpenVPN",
+    summary="Consultar el estado real del laboratorio OpenVPN",
 )
 def get_server_runtime(user: dict = Depends(current_user)) -> ServerRuntimeStatus:
     checked_at = datetime.now(timezone.utc)
@@ -1458,14 +1407,13 @@ def get_server_runtime(user: dict = Depends(current_user)) -> ServerRuntimeStatu
             containers=containers,
             checked_at=checked_at,
             listener_reconfiguration_ready=lab_reconfiguration_ready(),
-            message="No se pudo consultar el servicio OpenVPN.",
+            message="No se pudo consultar el servicio OpenVPN del laboratorio.",
+            container_status_source="control_socket" if os.getenv("OPENVPN_MANAGER_DOCKER_MODE", "").strip().lower() in {"1", "true", "yes"} else "docker",
         )
     connected_clients = runtime.get("connected_clients", [])
     if connected_clients:
         with closing(open_database()) as connection:
-            rows = connection.execute(
-                "SELECT id, name FROM clients"
-            ).fetchall()
+            rows = connection.execute("SELECT id, name FROM clients").fetchall()
         friendly_names = {
             "om-" + str(row["id"]).replace("-", "").lower(): row["name"]
             for row in rows
@@ -1480,13 +1428,13 @@ def get_server_runtime(user: dict = Depends(current_user)) -> ServerRuntimeStatu
             }
             for client in connected_clients
         ]
-
     return ServerRuntimeStatus(
         **runtime,
         docker_available=docker_available,
         containers=containers,
         checked_at=checked_at,
         listener_reconfiguration_ready=lab_reconfiguration_ready(),
+        container_status_source="control_socket" if os.getenv("OPENVPN_MANAGER_DOCKER_MODE", "").strip().lower() in {"1", "true", "yes"} else "docker",
     )
 
 
@@ -1535,7 +1483,7 @@ def save_server_config(payload: ServerConfig, user: dict = Depends(require_roles
     response_model=ServerConfigState,
     tags=["server configuration"],
     summary="Activar la política guardada para perfiles nuevos",
-    description="Comprueba el estado del servidor y activa DNS, rutas, salida y autenticación para nuevos perfiles. No reinicia OpenVPN.",
+    description="Comprueba el estado del laboratorio y activa DNS, rutas, salida y autenticación para nuevos perfiles. No reinicia OpenVPN.",
 )
 def apply_server_config(payload: ApplyServerConfigRequest = ApplyServerConfigRequest(), user: dict = Depends(require_roles("admin")), _: None = Depends(require_csrf)) -> ServerConfigState:
     with closing(open_database()) as connection:
@@ -1553,7 +1501,7 @@ def apply_server_config(payload: ApplyServerConfigRequest = ApplyServerConfigReq
     try:
         runtime = get_lab_runtime_status()
     except LabControlError as error:
-        raise HTTPException(status_code=503, detail="El servicio OpenVPN no está disponible.") from error
+        raise HTTPException(status_code=503, detail="El servicio OpenVPN del laboratorio no está disponible.") from error
     if (
         runtime.get("available") is not True
         or runtime.get("listener_protocol") not in {"udp", "tcp"}
@@ -1581,7 +1529,7 @@ def apply_server_config(payload: ApplyServerConfigRequest = ApplyServerConfigReq
         if not lab_reconfiguration_ready():
             raise HTTPException(
                 status_code=503,
-                detail="Falta instalar el puente de control para aplicar puerto, protocolo o red.",
+                detail="Falta instalar el puente seguro del laboratorio para aplicar puerto, protocolo o red.",
             )
         try:
             reconfigure_lab_listener(target_listener, previous_listener)
@@ -1616,7 +1564,7 @@ def apply_server_config(payload: ApplyServerConfigRequest = ApplyServerConfigReq
                 reconfigure_lab_listener(previous_listener, target_listener)
             except LabListenerUnavailable:
                 pass
-        raise HTTPException(status_code=503, detail="El servicio OpenVPN no está disponible.") from error
+        raise HTTPException(status_code=503, detail="El servicio OpenVPN del laboratorio no está disponible.") from error
     except LabControlError as error:
         if listener_changed:
             try:
@@ -1644,8 +1592,20 @@ def apply_server_config(payload: ApplyServerConfigRequest = ApplyServerConfigReq
                 "INSERT INTO server_config_events (event_type, actor, created_at) VALUES ('server_config.activated', ?, ?)",
                 (actor, applied_at.isoformat()),
             )
-            connection.execute(
-                "UPDATE portal_initial_setup SET vpn_configured = 1, updated_at = ? WHERE id = 1 AND completed_at IS NULL",
-                (applied_at.isoformat(),),
-            )
         return load_server_config_state(connection)
+
+
+@app.on_event("startup")
+async def start_master_heartbeat_worker() -> None:
+    app.state.master_heartbeat_task = asyncio.create_task(master_heartbeat_worker())
+
+
+@app.on_event("shutdown")
+async def stop_master_heartbeat_worker() -> None:
+    task = getattr(app.state, "master_heartbeat_task", None)
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass

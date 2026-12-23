@@ -1,0 +1,13 @@
+.internal-ca-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.internal-ca-card{padding:22px;display:grid;gap:14px;min-width:0}
+.internal-ca-card h2,.internal-ca-card p,.internal-ca-card dl{margin:0}
+.internal-ca-card h2{font-size:17px;color:#e6edf2}
+.internal-ca-card p,.internal-ca-card dt{font-size:12px;line-height:1.6;color:#91a5b5}
+.internal-ca-kicker{font-size:10px;font-weight:700;letter-spacing:.13em;color:#74b9ab}
+.internal-ca-status{width:fit-content;color:#8ce1ca;background:#102b25;border:1px solid #285847;border-radius:20px;padding:5px 10px;font-size:11px}
+.internal-ca-card dl{display:grid;gap:5px}.internal-ca-card dd{margin:0 0 7px;color:#d4e5e9;font-size:12px;overflow-wrap:anywhere}
+.internal-ca-card .master-button{justify-self:start;text-decoration:none}
+.internal-ca-actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.master-tls-tools input[type=file],.portal-settings-page input[type=file]{height:auto;padding:7px;border:1px dashed #34505c;border-radius:9px;color:#a6bbc9;background:#0c141b;font-size:11px}
+.master-tls-tools input[type=file]::file-selector-button,.portal-settings-page input[type=file]::file-selector-button{border:1px solid #347661;border-radius:7px;padding:8px 11px;margin-right:10px;color:#8de2cc;background:#16332b;font:inherit;cursor:pointer}
+@media(max-width:760px){.internal-ca-grid{grid-template-columns:1fr}}

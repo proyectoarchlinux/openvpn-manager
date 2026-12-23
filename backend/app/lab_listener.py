@@ -68,7 +68,7 @@ def reconfigure_lab_listener(target: dict[str, Any], rollback: dict[str, Any]) -
                         stderr=subprocess.DEVNULL,
                         check=False,
                         timeout=120,
-                        env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin", "HOME": "/home/daniel"},
+                        env={"PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"},
                     )
                 except (OSError, subprocess.SubprocessError) as error:
                     raise LabListenerUnavailable("No se pudo solicitar la reconfiguración del laboratorio.") from error

@@ -4,6 +4,7 @@ import fcntl
 import http.client
 import json
 import os
+import re
 import shutil
 import ssl
 import stat
@@ -16,7 +17,13 @@ from pathlib import Path
 
 CERT_PATH = Path('/etc/ssl/certs/openvpn-manager-dev.crt')
 KEY_PATH = Path('/etc/ssl/private/openvpn-manager-dev.key')
-NGINX_CONFIG = Path('/etc/nginx/conf.d/openvpn-manager.conf')
+NGINX_CONFIG_CANDIDATES = (
+    Path('/etc/nginx/conf.d/openvpn-manager.conf'),
+    Path('/etc/nginx/sites-available/openvpn-manager.conf'),
+    Path('/etc/nginx/sites-available/openvpn-manager-test.conf'),
+    Path('/etc/nginx/sites-enabled/openvpn-manager.conf'),
+    Path('/etc/nginx/sites-enabled/openvpn-manager-test.conf'),
+)
 BACKUP_ROOT = Path('/var/backups/openvpn-manager/ssl')
 LOCK_PATH = Path('/run/lock/openvpn-manager-ssl.lock')
 MAX_INPUT = 2_200_000
@@ -94,19 +101,33 @@ def parse_certificate(cert_file, key_file, work_dir):
     }
 
 
+def configured_https_port():
+    result = run(['/usr/sbin/nginx', '-T'], timeout=12)
+    if result.returncode != 0:
+        raise RuntimeError('No se pudo consultar la configuración activa de Nginx.')
+    ports = set()
+    for match in re.finditer(r'(?ms)^[ \t]*server[ \t]*\{.*?^\}', result.stdout):
+        block = match.group(0)
+        if f'ssl_certificate {CERT_PATH};' not in block or f'ssl_certificate_key {KEY_PATH};' not in block:
+            continue
+        for port in re.findall(r'(?m)^[ \t]*listen[ \t]+(?:(?:\[[^\]]+\]|[0-9.]+):)?([0-9]{1,5})[ \t]+ssl\b', block):
+            if 1 <= int(port) <= 65535:
+                ports.add(int(port))
+    if len(ports) != 1:
+        raise RuntimeError('No se pudo identificar un único puerto HTTPS activo para este certificado.')
+    return ports.pop()
+
+
 def ensure_active_targets():
-    config = NGINX_CONFIG.read_text(encoding='utf-8')
-    if f'ssl_certificate {CERT_PATH};' not in config or f'ssl_certificate_key {KEY_PATH};' not in config:
-        raise RuntimeError('La configuración de Nginx no coincide con las rutas SSL previstas; no se modificó ningún certificado.')
+    configured_https_port()
     for target in (CERT_PATH, KEY_PATH):
-        info = target.lstat()
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(target.lstat().st_mode):
             raise RuntimeError('La ruta SSL activa no es un archivo regular; no se modificó ningún certificado.')
 
 
 def nginx_health_check():
     context = ssl._create_unverified_context()
-    connection = http.client.HTTPSConnection('127.0.0.1', 443, context=context, timeout=7)
+    connection = http.client.HTTPSConnection('127.0.0.1', configured_https_port(), context=context, timeout=7)
     try:
         connection.request('GET', '/', headers={'Host': 'ovpn-dev'})
         response = connection.getresponse()

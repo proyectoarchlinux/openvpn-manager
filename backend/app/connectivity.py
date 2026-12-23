@@ -13,6 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.auth import DATABASE_PATH, connect_database, record_audit, require_csrf, require_roles
+from app.master_tls import CA_PATH, test_master_tls, write_ca
 
 
 router = APIRouter(prefix="/api/connectivity", tags=["connectivity"])
@@ -76,6 +77,7 @@ def load_connectivity_state(connection) -> dict:
         "last_contact_at": row["last_contact_at"],
         "status": connection_state,
         "protocol_version": 1,
+        "custom_ca_configured": CA_PATH.is_file(),
     }
 
 
@@ -211,3 +213,42 @@ def revoke_master_credential(
         connection.commit()
         return load_connectivity_state(connection)
 
+
+class MasterCAUpdate(BaseModel):
+    certificate_pem: str = Field(min_length=30, max_length=65536)
+
+
+@router.put("/master/ca", summary="Instalar CA privada de confianza para el Master")
+def install_master_ca(payload: MasterCAUpdate, user: dict = Depends(require_roles("admin")),
+                      _: dict = Depends(require_csrf)) -> dict:
+    try:
+        write_ca(payload.certificate_pem)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="No se pudo guardar la CA.") from error
+    with closing(connect_database()) as connection:
+        record_audit(connection, user["username"], "master_connectivity.ca_installed", "master", {})
+        connection.commit()
+        return load_connectivity_state(connection)
+
+
+@router.delete("/master/ca", summary="Retirar CA privada de confianza")
+def remove_master_ca(user: dict = Depends(require_roles("admin")),
+                     _: dict = Depends(require_csrf)) -> dict:
+    try:
+        CA_PATH.unlink(missing_ok=True)
+    except OSError as error:
+        raise HTTPException(status_code=500, detail="No se pudo retirar la CA.") from error
+    with closing(connect_database()) as connection:
+        record_audit(connection, user["username"], "master_connectivity.ca_removed", "master", {})
+        connection.commit()
+        return load_connectivity_state(connection)
+
+
+@router.post("/master/test", summary="Comprobar HTTPS del Master")
+def test_master_connection(user: dict = Depends(require_roles("admin")),
+                           _: dict = Depends(require_csrf)) -> dict:
+    with closing(connect_database()) as connection:
+        row = connection.execute("SELECT master_url FROM master_connectivity WHERE id=1").fetchone()
+    return test_master_tls(row["master_url"] if row else "")

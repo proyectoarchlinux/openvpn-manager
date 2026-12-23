@@ -1,7 +1,5 @@
 .config-page { max-width: 1280px; }
 .config-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(250px, .65fr); align-items: start; gap: 14px; }
-.config-layout.is-initial-setup { grid-template-columns: minmax(0, 1fr); }
-.config-layout.is-initial-setup .config-summary { display: none; }
 .config-form { display: grid; gap: 14px; }
 .config-panel { min-height: 0; padding: 21px; }
 .config-panel h2, .config-summary h2 { margin-top: 7px; color: #e6ecf2; font-size: 15px; font-weight: 600; }
@@ -147,13 +145,4 @@
 @media (max-width: 560px) {
   .page-content.config-page-embedded { padding: 4px 16px 24px; }
   .config-embedded-heading { flex-direction: column; gap: 10px; }
-}
-
-.config-field select {
-  appearance: none;
-  padding-right: 2.7rem;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='m3 6 5 5 5-5' stroke='%23a9bcc7' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
-  background-repeat: no-repeat;
-  background-position: right 0.9rem center;
-  background-size: 0.75rem 0.75rem;
 }

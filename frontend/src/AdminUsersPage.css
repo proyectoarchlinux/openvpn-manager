@@ -1,0 +1,49 @@
+.managed-user-list{display:grid}
+.managed-user-heading,.managed-user-row{display:grid;grid-template-columns:minmax(120px,1.3fr) minmax(100px,.8fr) minmax(85px,.65fr) minmax(130px,auto);align-items:center;gap:14px}
+.managed-user-heading{padding:10px 4px;color:#91a5b4;font-size:10px;text-transform:uppercase;letter-spacing:.09em;border-bottom:1px solid #293943}
+.managed-user-row{padding:13px 4px;border-bottom:1px solid #23323b}
+.managed-user-row:last-child{border-bottom:0}
+.managed-user-name{display:grid;gap:3px;overflow-wrap:anywhere;min-width:0}
+.managed-user-name strong{color:#e1eeec;font-size:14px}
+.managed-user-name small{color:#8fa4af;font-size:11px}
+.managed-user-role,.managed-user-status{justify-self:start;padding:5px 9px;border-radius:20px;font-size:11px;color:#a7e4d7;border:1px solid #34574e;background:#17302b}
+.managed-user-status{color:#83dfbd}
+.managed-user-status:before{content:'';display:inline-block;width:6px;height:6px;border-radius:50%;background:currentColor;margin-right:6px;vertical-align:1px}
+.managed-user-status.off{color:#a1b0bb;border-color:#394954;background:#1a252e}
+.managed-user-open,.manage-user-close{border:1px solid #34786c;border-radius:9px;background:#15332d;color:#81dfc7;font:inherit;font-weight:600;cursor:pointer}
+.managed-user-open{padding:8px 12px;font-size:12px;justify-self:start}
+.managed-user-open:hover,.manage-user-close:hover{border-color:#5bd1bd;background:#20463b}
+.manage-user-dialog{width:min(490px,calc(100% - 32px));max-height:calc(100dvh - 32px);overflow:auto;margin:auto;padding:25px;border:1px solid #36554e;border-radius:16px;background:linear-gradient(145deg,#17232b,#101920);color:#e5f1ee;box-shadow:0 24px 80px #0008;font-family:inherit}
+.manage-user-dialog::backdrop{background:rgba(3,10,13,.68);backdrop-filter:blur(7px)}
+.manage-user-header{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;margin-bottom:20px}
+.manage-user-header h2{margin:8px 0 4px;font-size:23px}
+.manage-user-header p{margin:0;color:#9eb3bd;font-size:13px;overflow-wrap:anywhere}
+.manage-user-close{width:32px;height:32px;padding:0;font-size:22px;line-height:1}
+.manage-user-actions,.manage-user-form{display:grid;gap:10px}
+.manage-user-action{display:flex;align-items:center;gap:12px;width:100%;text-align:left;padding:12px;border:1px solid #30434d;border-radius:11px;background:#101b22;color:#e5f1ee;cursor:pointer;font:inherit}
+.manage-user-action:hover:not(:disabled){border-color:#5bd1bd;background:#172e2c}
+.manage-user-icon{display:grid;place-items:center;flex:0 0 36px;height:36px;border-radius:9px;color:#6dd9c2;background:#193630}
+.manage-user-icon svg{width:20px;height:20px}
+.manage-user-action>span:nth-child(2){display:grid;gap:3px;flex:1}
+.manage-user-action strong{font-size:14px}
+.manage-user-action small{color:#9eb3bd;font-size:11px;line-height:1.45}
+.manage-user-action b{color:#72dfc4;font-size:22px;line-height:1}
+.manage-user-action.danger{border-color:#78444a}
+.manage-user-action.danger strong,.manage-user-action.danger b,.manage-user-action.danger .manage-user-icon{color:#ffaaa7}
+.manage-user-action.danger .manage-user-icon{background:#39252b}
+.manage-user-action:disabled{opacity:.45;cursor:not-allowed}
+.manage-user-form{gap:14px}
+.manage-user-form h3{margin:0;font-size:17px}
+.manage-user-form label{display:grid;gap:6px;font-size:12px;color:#a7bcc3}
+.manage-user-form input,.manage-user-form select{min-width:0;padding:10px 12px;border:1px solid #34505b;border-radius:9px;background:#0d171d;color:#e5f1ee;font:inherit}
+.manage-user-form .primary-button{justify-self:end}
+.manage-user-back{justify-self:start;color:#76ddc4;border:0;background:none;font:inherit;cursor:pointer;padding:0}
+.manage-user-dialog .form-error{margin:14px 0 0}
+.manage-user-dialog button:focus-visible,.managed-user-open:focus-visible{outline:2px solid #72dfc4;outline-offset:3px}
+@media(max-width:680px){
+ .managed-user-heading{display:none}
+ .managed-user-row{grid-template-columns:1fr 1fr;gap:9px}
+ .managed-user-name{grid-column:1/-1}
+ .managed-user-open{grid-column:1/-1}
+ .manage-user-dialog{padding:18px}
+}

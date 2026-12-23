@@ -1,7 +1,7 @@
+import { confirmAction } from './ConfirmDialog';
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ChangeEvent, FormEvent } from 'react'
 import './PortalSettingsPage.css'
-import { useConfirm } from './ConfirmDialog'
 
 type CertificateInfo = {
   subject: string
@@ -11,9 +11,9 @@ type CertificateInfo = {
   fingerprint_sha256: string
 }
 
-type TlsStatus = { https_enabled: boolean; https_port?: number; certificate: CertificateInfo }
+type TlsStatus = { https_enabled: boolean; certificate: CertificateInfo }
 type ApiError = { detail?: string }
-type ApplyResult = { certificate?: CertificateInfo; https_port?: number; backup_id?: string }
+type ApplyResult = { certificate?: CertificateInfo; backup_id?: string }
 
 function formatDate(value: string) {
   const date = new Date(value)
@@ -28,8 +28,7 @@ function errorText(payload: ApiError, fallback: string) {
   return typeof payload.detail === 'string' ? payload.detail : fallback
 }
 
-export default function PortalSettingsPage({ csrfToken, setupMode = false, onSetupComplete }: { csrfToken: string; setupMode?: boolean; onSetupComplete?: () => void }) {
-  const confirm = useConfirm();
+export default function PortalSettingsPage({ csrfToken }: { csrfToken: string }) {
   const [status, setStatus] = useState<TlsStatus | null>(null)
   const [certificatePem, setCertificatePem] = useState('')
   const [privateKeyPem, setPrivateKeyPem] = useState('')
@@ -83,7 +82,7 @@ export default function PortalSettingsPage({ csrfToken, setupMode = false, onSet
       setError('Añade el certificado y su clave privada antes de continuar.')
       return
     }
-    const accepted = await confirm('Se reemplazará el certificado HTTPS activo y Nginx se recargará. Si la comprobación falla, el sistema restaurará automáticamente la copia anterior. ¿Quieres continuar?', { title: 'Reemplazar certificado HTTPS', confirmLabel: 'Reemplazar certificado', tone: 'warning' })
+    const accepted = await confirmAction('Se reemplazará el certificado HTTPS activo y Nginx se recargará. Si la comprobación falla, el sistema restaurará automáticamente la copia anterior. ¿Quieres continuar?')
     if (!accepted) return
 
     setSaving(true)
@@ -96,7 +95,7 @@ export default function PortalSettingsPage({ csrfToken, setupMode = false, onSet
       })
       const payload = await readJson(response)
       if (!response.ok) throw new Error(errorText(payload, 'No se pudo aplicar el certificado. El activo se mantiene si falla la validación.'))
-      if (payload.certificate) setStatus({ https_enabled: true, https_port: payload.https_port ?? status?.https_port ?? 443, certificate: payload.certificate })
+      if (payload.certificate) setStatus({ https_enabled: true, certificate: payload.certificate })
       setCertificatePem('')
       setPrivateKeyPem('')
       setShowPrivateKey(false)
@@ -111,26 +110,6 @@ export default function PortalSettingsPage({ csrfToken, setupMode = false, onSet
     }
   }
 
-  async function finishInitialSetup() {
-    setError('')
-    setNotice('')
-    setSaving(true)
-    try {
-      const response = await fetch('/api/auth/setup/complete', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { Accept: 'application/json', 'X-CSRF-Token': csrfToken },
-      })
-      const payload = await readJson(response)
-      if (!response.ok) throw new Error(errorText(payload, 'No se pudo completar la configuración inicial.'))
-      onSetupComplete?.()
-    } catch (reason) {
-      setError(reason instanceof Error ? reason.message : 'No se pudo completar la configuración inicial.')
-    } finally {
-      setSaving(false)
-    }
-  }
-
   const cert = status?.certificate
   const fingerprint = cert?.fingerprint_sha256 ? cert.fingerprint_sha256.match(/.{1,2}/g)?.join(':') ?? cert.fingerprint_sha256 : '—'
 
@@ -139,7 +118,7 @@ export default function PortalSettingsPage({ csrfToken, setupMode = false, onSet
       <div className="page-heading">
         <div>
           <div className="eyebrow"><span className="eyebrow-line" />PROTECCIÓN DEL PORTAL</div>
-          <h1>Configuración</h1>
+          <h2>HTTPS y certificados</h2>
           <p>Administra el certificado HTTPS con el que se protege este panel.</p>
         </div>
         <span className="portal-tls-pill"><i aria-hidden="true" />HTTPS ACTIVO</span>
@@ -155,7 +134,6 @@ export default function PortalSettingsPage({ csrfToken, setupMode = false, onSet
           {cert ? <>
             <div className="portal-tls-banner" role="status"><i aria-hidden="true" /><div><strong>HTTPS está activo</strong><span>Este certificado se presenta en las conexiones al portal.</span></div></div>
             <dl className="portal-tls-details">
-              <div><dt>Puerto HTTPS</dt><dd>{status?.https_port ?? 443}</dd></div>
               <div><dt>Emitido para</dt><dd>{cert.subject || '—'}</dd></div>
               <div><dt>Entidad emisora</dt><dd>{cert.issuer || '—'}</dd></div>
               <div><dt>Válido desde</dt><dd>{formatDate(cert.not_before)}</dd></div>
@@ -190,14 +168,6 @@ export default function PortalSettingsPage({ csrfToken, setupMode = false, onSet
           </form>
         </article>
       </div>
-      {setupMode && (
-        <div className="portal-tls-setup-next">
-          <div><strong>Acceso web por HTTPS</strong>
-            <p>El puerto {status?.https_port ?? 'configurado durante la instalación'} ya está en servicio. Puedes cargar aquí el certificado definitivo o mantener el actual y cambiarlo más adelante desde Configuración.</p>
-          </div>
-          <button type="button" className="portal-tls-submit" disabled={saving} onClick={() => void finishInitialSetup()}>{saving ? 'Terminando…' : 'Entrar al panel'}</button>
-        </div>
-      )}
     </section>
   )
 }

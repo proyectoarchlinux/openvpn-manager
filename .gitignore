@@ -44,6 +44,3 @@ lab/openvpn/exports/*.ovpn
 *.sqlite
 *.sqlite3
 *.db
-
-# Accidental local SSH scratch filename
-/sh -o ConnectTimeout=8 administrador@192.168.1.90

@@ -1,13 +1,9 @@
+import { confirmAction } from './ConfirmDialog';
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
-import ProjectSignature from './ProjectSignature';
 import './ServerConfigPage.css';
-import { useConfirm } from './ConfirmDialog';
 
 type AuthenticationMode = 'certificate_only' | 'certificate_and_password';
-type TlsMinimum = '1.2' | '1.3';
-type DataCipher = 'AES-256-GCM' | 'AES-128-GCM' | 'CHACHA20-POLY1305';
-const DATA_CIPHER_OPTIONS: DataCipher[] = ['AES-256-GCM', 'AES-128-GCM', 'CHACHA20-POLY1305'];
 type ServerConfig = {
   server_name: string;
   public_host: string;
@@ -17,11 +13,6 @@ type ServerConfig = {
   dns_servers: string[];
   routes: string[];
   internet_routing: 'split' | 'full_tunnel'; authentication: AuthenticationMode;
-  tls_min_version: TlsMinimum;
-  data_ciphers: DataCipher[];
-  connect_timeout: number;
-  connect_retry_interval: number;
-  connect_retry_max: number;
 };
 type ServerConfigState = {
   config: ServerConfig;
@@ -45,13 +36,10 @@ type ServerRuntimeStatus = {
   checked_at: string;
   message: string | null;
 };
-type Draft = Omit<ServerConfig, 'port' | 'dns_servers' | 'routes' | 'connect_timeout' | 'connect_retry_interval' | 'connect_retry_max'> & {
+type Draft = Omit<ServerConfig, 'port' | 'dns_servers' | 'routes'> & {
   port: string;
   dns_servers: string;
   routes: string;
-  connect_timeout: string;
-  connect_retry_interval: string;
-  connect_retry_max: string;
 };
 
 const initialDraft: Draft = {
@@ -63,11 +51,6 @@ const initialDraft: Draft = {
   dns_servers: '',
   routes: '',
   internet_routing: 'split', authentication: 'certificate_only',
-  tls_min_version: '1.2',
-  data_ciphers: ['AES-256-GCM', 'AES-128-GCM', 'CHACHA20-POLY1305'],
-  connect_timeout: '120',
-  connect_retry_interval: '5',
-  connect_retry_max: '0',
 };
 
 function formatDate(value: string): string {
@@ -98,9 +81,6 @@ function toDraft(config: ServerConfig): Draft {
     port: String(config.port),
     dns_servers: config.dns_servers.join('\n'),
     routes: config.routes.join('\n'),
-    connect_timeout: String(config.connect_timeout ?? 120),
-    connect_retry_interval: String(config.connect_retry_interval ?? 5),
-    connect_retry_max: String(config.connect_retry_max ?? 0),
   };
 }
 
@@ -115,18 +95,12 @@ function toServerConfig(draft: Draft): ServerConfig {
     routes: lines(draft.routes),
     internet_routing: draft.internet_routing,
     authentication: draft.authentication,
-    tls_min_version: draft.tls_min_version,
-    data_ciphers: draft.data_ciphers,
-    connect_timeout: Number(draft.connect_timeout),
-    connect_retry_interval: Number(draft.connect_retry_interval),
-    connect_retry_max: Number(draft.connect_retry_max),
   };
 }
 
-type Props = { csrfToken: string; canEdit: boolean; embedded?: boolean; setupMode?: boolean; onSetupComplete?: () => void };
+type Props = { csrfToken: string; canEdit: boolean; embedded?: boolean };
 
-export default function ServerConfigPage({ csrfToken, canEdit, embedded = false, setupMode = false, onSetupComplete }: Props) {
-  const confirm = useConfirm();
+export default function ServerConfigPage({ csrfToken, canEdit, embedded = false }: Props) {
   const [draft, setDraft] = useState<Draft>(initialDraft);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -217,12 +191,7 @@ export default function ServerConfigPage({ csrfToken, canEdit, embedded = false,
       setActiveConfig(state.active_config);
       setAppliedAt(state.applied_at);
       setAppliedBy(state.applied_by);
-      if (setupMode) {
-        setNotice('Configuración guardada. Aplicándola al servidor…');
-        await applyConfiguration();
-      } else {
-        setNotice('Borrador guardado. Actívalo por separado para usarlo en perfiles nuevos.');
-      }
+      setNotice('Borrador guardado. Actívalo por separado para usarlo en perfiles nuevos.');
     } catch (cause: unknown) {
       setError(cause instanceof Error ? cause.message : 'No se pudo guardar el borrador.');
     } finally {
@@ -233,13 +202,11 @@ export default function ServerConfigPage({ csrfToken, canEdit, embedded = false,
   async function applyConfiguration() {
     const confirmDisconnect = (runtime?.active_clients ?? 0) > 0;
     const applyWillRestart = listenerWillChange;
-    if ((confirmDisconnect || applyWillRestart) && !await confirm(
-      setupMode
-        ? 'Se aplicará la configuración inicial de OpenVPN. Si cambia el puerto, protocolo o red, el servicio se recreará y las conexiones activas deberán reconectarse. ¿Continuar?'
-        : applyWillRestart
-          ? 'Se recreará el OpenVPN de pruebas para aplicar el puerto, protocolo y red. Las conexiones activas se cortarán y deberán reconectarse. Los perfiles .ovpn ya emitidos no se actualizan automáticamente y pueden conservar valores anteriores. La VPN doméstica UDP 1194 y el portal web no se modifican. ¿Continuar?'
-          : 'Hay clientes conectados. Aplicar esta política cortará temporalmente esas sesiones para aplicar DNS y rutas. ¿Continuar?'
-    , { title: 'Aplicar configuración de OpenVPN', confirmLabel: 'Aplicar configuración', tone: 'warning' })) return;
+    if ((confirmDisconnect || applyWillRestart) && !await confirmAction(
+      applyWillRestart
+        ? 'Se reiniciará OpenVPN para aplicar el puerto, protocolo y red. Las conexiones activas se cortarán y deberán reconectarse. Los perfiles .ovpn ya emitidos no se actualizan automáticamente y pueden conservar valores anteriores. El portal web no se modifica. ¿Continuar?'
+        : 'Hay clientes conectados al servidor. Aplicar esta política cortará temporalmente esas sesiones para aplicar DNS y rutas. ¿Continuar?'
+    )) return;
     setApplying(true);
     setError('');
     setNotice('');
@@ -254,10 +221,9 @@ export default function ServerConfigPage({ csrfToken, canEdit, embedded = false,
       setActiveConfig(state.active_config);
       setAppliedAt(state.applied_at);
       setAppliedBy(state.applied_by);
-      setNotice('Configuración aplicada al OpenVPN de pruebas. Los clientes recibirán los cambios de red al reconectarse.');
+      setNotice('Configuración aplicada a OpenVPN. Los clientes recibirán los cambios de red al reconectarse.');
       const runtimeResponse = await fetch('/api/server/runtime', { headers: { Accept: 'application/json' } });
       if (runtimeResponse.ok) setRuntime((await runtimeResponse.json()) as ServerRuntimeStatus);
-      if (setupMode) onSetupComplete?.();
     } catch (cause: unknown) {
       setError(cause instanceof Error ? cause.message : 'No se pudo aplicar la configuración.');
     } finally {
@@ -270,7 +236,11 @@ export default function ServerConfigPage({ csrfToken, canEdit, embedded = false,
     && JSON.stringify(activeConfig.dns_servers) === JSON.stringify(runtime.pushed_dns_servers ?? [])
     && JSON.stringify(activeConfig.routes) === JSON.stringify(runtime.pushed_routes ?? [])
     && activeConfig.internet_routing === runtime.internet_routing;
-  const policyApplied = draftMatchesActive && runtimePolicyMatchesActive;
+  const runtimeListenerMatchesActive = activeConfig !== null && runtime !== null
+    && activeConfig.port === runtime.listener_port
+    && activeConfig.protocol === runtime.listener_protocol
+    && activeConfig.vpn_network === runtime.vpn_network;
+  const policyApplied = draftMatchesActive && runtimePolicyMatchesActive && runtimeListenerMatchesActive;
   const labCompatibilityIssues: string[] = [];
   if (!draft.public_host.trim()) labCompatibilityIssues.push('Indica la dirección IP o el nombre DNS que usarán los perfiles.');
   const listenerWillChange = Boolean(runtime?.available) && (
@@ -298,7 +268,7 @@ const draftFitsLab = labCompatibilityIssues.length === 0;
             <h2>Servicio OpenVPN</h2>
             <p>Define el listener, la red VPN, el acceso de clientes y las políticas de tráfico.</p>
           </div>
-          <span className="environment-pill"><span />SERVIDOR VPN</span>
+
         </section>
       ) : (
       <section className="page-heading">
@@ -307,18 +277,18 @@ const draftFitsLab = labCompatibilityIssues.length === 0;
           <h1>Servidor individual</h1>
           <p>Configura el listener y las opciones de red del servidor individual.</p>
         </div>
-        <span className="environment-pill"><span />SERVIDOR VPN</span>
+
       </section>
       )}
 
-      <div className={"config-layout" + (setupMode ? " is-initial-setup" : "")}>
+      <div className="config-layout">
         <form className="config-form" onSubmit={saveConfiguration}>
           <section className="panel config-panel">
             <div className="panel-heading">
               <div><span className="panel-kicker">01 · CONEXIÓN</span><h2>Datos del servidor</h2></div>
               <span className="config-step">Básico</span>
             </div>
-            <p className="config-intro">Estos datos configuran el servicio VPN y los perfiles que se generarán.</p>
+            <p className="config-intro">Estos datos configuran el listener y preparan los perfiles VPN.</p>
             <div className="config-fields">
               <label className="config-field">
                 <span>Nombre</span>
@@ -341,7 +311,7 @@ const draftFitsLab = labCompatibilityIssues.length === 0;
               <label className="config-field">
                 <span>Puerto</span>
                 <input type="number" min="1" max="65535" value={draft.port} onChange={(event) => update('port', event.target.value)} required />
-                <small>La aplicación puede recrear el servicio de pruebas para adoptar estos valores.</small>
+                <small>Aplicar estos valores puede reiniciar el servicio VPN.</small>
               </label>
             </div>
           </section>
@@ -391,56 +361,10 @@ const draftFitsLab = labCompatibilityIssues.length === 0;
               </select>
               <small>Esta opción será obligatoria para los clientes nuevos. Con certificado individual puedes activar usuario y contraseña solo en los clientes que elijas.</small>
             </label>
-            <div className="config-advanced-panel">
-        <div className="config-advanced-heading">
-          <strong>Opciones avanzadas del perfil</strong>
-          <span>Se incluirán en perfiles nuevos y al volver a descargarlos. No reinician ni alteran el túnel VPN.</span>
-        </div>
-        <div className="config-advanced-grid">
-          <label className="config-advanced-field">
-            <span>Versión TLS mínima</span>
-            <select value={draft.tls_min_version} onChange={(event) => update('tls_min_version', event.target.value as TlsMinimum)}>
-              <option value="1.2">TLS 1.2 · compatible</option>
-              <option value="1.3">TLS 1.3 · más estricto</option>
-            </select>
-            <small>TLS 1.2 mantiene mejor compatibilidad con clientes antiguos.</small>
-          </label>
-          <fieldset className="config-cipher-field">
-            <legend>Cifrados de datos permitidos</legend>
-            <div className="config-cipher-options">
-              {DATA_CIPHER_OPTIONS.map((cipher) => {
-                const selected = draft.data_ciphers.includes(cipher);
-                return (
-                  <label className="config-cipher-option" key={cipher}>
-                    <input type="checkbox" checked={selected} disabled={selected && draft.data_ciphers.length === 1}
-                      onChange={(event) => update('data_ciphers', event.target.checked
-                        ? [...draft.data_ciphers, cipher]
-                        : draft.data_ciphers.filter((item) => item !== cipher))} />
-                    <span>{cipher}</span>
-                  </label>
-                );
-              })}
+            <div className="config-advanced-note">
+              <strong>Opciones avanzadas</strong>
+              <span>Ampliaremos el catálogo con parámetros compatibles y validados para la versión elegida de OpenVPN. Cada perfil tendrá vista previa antes de descargarlo.</span>
             </div>
-            <small>Al menos un cifrado debe coincidir con los admitidos por el servidor.</small>
-          </fieldset>
-          <label className="config-advanced-field">
-            <span>Tiempo de conexión</span>
-            <div className="config-number-input"><input type="number" min={5} max={120} step={1} value={draft.connect_timeout} onChange={(event) => update('connect_timeout', event.target.value)} /><span>segundos</span></div>
-            <small>Tiempo máximo para establecer cada intento (5–120 s).</small>
-          </label>
-          <label className="config-advanced-field">
-            <span>Intervalo entre reintentos</span>
-            <div className="config-number-input"><input type="number" min={1} max={60} step={1} value={draft.connect_retry_interval} onChange={(event) => update('connect_retry_interval', event.target.value)} /><span>segundos</span></div>
-            <small>Pausa entre intentos de conexión (1–60 s).</small>
-          </label>
-          <label className="config-advanced-field">
-            <span>Intentos máximos</span>
-            <div className="config-number-input"><input type="number" min={0} max={600} step={1} value={draft.connect_retry_max} onChange={(event) => update('connect_retry_max', event.target.value)} /><span>intentos</span></div>
-            <small>Escribe 0 para reintentos ilimitados o un límite de 1–600.</small>
-          </label>
-        </div>
-        <p className="config-advanced-footnote">Guarda el borrador y activa la configuración para usar estos valores al generar perfiles.</p>
-      </div>
           </section>
 
 
@@ -448,13 +372,13 @@ const draftFitsLab = labCompatibilityIssues.length === 0;
           {notice && <p className="config-feedback success" role="status">{notice}</p>}
           <div className="config-actions">
             <span>{!canEdit ? 'Solo un administrador puede guardar la configuración' : loading ? 'Cargando borrador…' : saved ? 'Hay una configuración guardada' : 'Cambios pendientes de guardar'}</span>
-            <button type="submit" disabled={loading || saving || applying || !canEdit}>{applying ? 'Aplicando…' : saving ? 'Guardando…' : setupMode ? 'Guardar y activar' : 'Guardar borrador'}</button>
+            <button type="submit" disabled={loading || saving || !canEdit}>{saving ? 'Guardando…' : 'Guardar borrador'}</button>
           </div>
         </form>
 
         <aside className="panel config-summary">
           <div className="panel-heading">
-            <div><span className="panel-kicker">ESTADO DEL SERVIDOR</span><h2>Servidor OpenVPN</h2></div>
+            <div><span className="panel-kicker">ESTADO DEL SERVIDOR</span><h2>Servicio OpenVPN</h2></div>
             <span className="metric-icon violet">i</span>
           </div>
           {updatedAt && <p className="config-updated">Último borrador guardado: {formatDate(updatedAt)}</p>}
@@ -475,41 +399,37 @@ const draftFitsLab = labCompatibilityIssues.length === 0;
             <div className={"config-status" + (policyApplied ? " is-applied" : "")}><span className={activeConfig ? 'config-status-dot saved' : 'config-status-dot'} />{policyApplied ? 'Política aplicada al servidor' : activeConfig && draftMatchesActive ? 'Pendiente de aplicar al servidor' : activeConfig ? 'Hay cambios pendientes de activar' : 'Sin política activa'}</div>
             {appliedAt && <p className="config-updated">Activa desde {formatDate(appliedAt)}{appliedBy ? ` · ${appliedBy}` : ''}</p>}
             {activeConfig && <p className="config-policy-summary">{activeConfig.protocol.toUpperCase()} {activeConfig.port} · {activeConfig.internet_routing === 'full_tunnel' ? 'Internet por VPN' : 'rutas seleccionadas'} · {activeConfig.authentication === 'certificate_and_password' ? 'certificado y contraseña' : 'certificado'}</p>}
-            {!setupMode && <button
+            <button
               className="config-apply-button"
               type="button"
               onClick={() => void applyConfiguration()}
               disabled={!canEdit || !saved || !runtime?.available || !draftFitsLab || policyApplied || applying}
             >
               {applying ? 'Aplicando…' : policyApplied ? 'Ya está aplicada' : 'Aplicar al servidor'}
-            </button>}
+            </button>
             {!draftFitsLab && (
             <div className="config-runtime-warning" role="status">
-              <strong>Este borrador todavía no se puede aplicar al servidor</strong>
+              <strong>Este borrador todavía no se puede aplicar</strong>
               <p>Los valores guardados siguen siendo un borrador; no cambian el servicio ni los perfiles que ya existen.</p>
               <ul>
                 {labCompatibilityIssues.map((issue) => <li key={issue}>{issue}</li>)}
               </ul>
-              <p>En esta fase solo se aplican DNS, rutas y salida por Internet. Cambiar el protocolo, el puerto o la red requiere preparar la recreación controlada del contenedor.</p>
+              <p>El servicio valida que la red no se solape con la LAN y que el puerto este libre. Al cambiar puerto, protocolo o red, se recrea el servicio VPN y los clientes tendrán que reconectarse.</p>
             </div>
           )}
-          <p className="config-runtime-message">Aplicar puede recrear únicamente OpenVPN de pruebas para adoptar el puerto, protocolo, red y políticas guardadas. Si hay clientes conectados, confirma antes: deberán reconectarse. La VPN doméstica UDP 1194 y el portal web no se modifican.</p>
+          <p className="config-runtime-message">Aplicar cambios de puerto, protocolo o red puede reiniciar OpenVPN. Los clientes conectados deberán reconectarse.</p>
           </div>
           {error && <p className="config-feedback error" role="alert">{error}</p>}
           {notice && <p className="config-feedback success" role="status">{notice}</p>}
-          <ul className="scope-list">
-            <li><span />Aplicar envía DNS, rutas y salida de Internet al servidor VPN.</li>
-            <li><span />Los clientes conectados deben reconectarse para recibirlos.</li>
-            <li><span />La política anterior se conserva para poder revertir.</li>
-          </ul>
-          <div className="scope-note"><span className="note-dot" />Servicio OpenVPN activo</div>
+
+
         </aside>
       </div>
 
 {!embedded && (
       <footer className="page-footer">
-        <span>OpenVPN Manager <b>v0.1.0</b></span>
-        <ProjectSignature />
+        <span>OpenVPN Manager <b>v0.2.0</b></span>
+
       </footer>
       )}
     </div>

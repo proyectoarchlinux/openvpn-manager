@@ -68,7 +68,7 @@ export default function ServerRuntimePage() {
     <section className="page-content server-runtime-page">
       <div className="page-heading">
         <div>
-          <div className="eyebrow"><span className="eyebrow-line" />SERVICIO VPN</div>
+          <div className="eyebrow"><span className="eyebrow-line" />ESTADO DEL SERVIDOR</div>
           <h1>Servidor VPN</h1>
           <p>Estado real del servicio OpenVPN y de sus conexiones.</p>
         </div>
@@ -83,7 +83,7 @@ export default function ServerRuntimePage() {
           <div className="panel-heading">
             <div>
               <span className="panel-kicker">ESTADO DEL SERVICIO</span>
-              <h2>Servidor OpenVPN</h2>
+              <h2>Servicio OpenVPN</h2>
             </div>
             <button type="button" className="server-runtime-refresh" onClick={() => void refresh()} disabled={loading}>
               {loading ? 'Actualizando…' : 'Actualizar estado'}
@@ -94,7 +94,7 @@ export default function ServerRuntimePage() {
             <span className="server-runtime-dot" aria-hidden="true" />
             <div>
               <strong>{online ? 'El servidor está escuchando' : loading && !runtime ? 'Consultando el servicio' : 'No se puede confirmar el servicio'}</strong>
-              <p>{error || runtime?.message || (online ? 'El servicio OpenVPN responde a la comprobación.' : 'Comprueba que el contenedor Servidor OpenVPN esté iniciado.')}</p>
+              <p>{error || runtime?.message || (online ? 'El servicio responde a la comprobación de estado.' : 'Comprueba que el servicio OpenVPN esté iniciado.')}</p>
             </div>
           </div>
 
@@ -123,10 +123,7 @@ export default function ServerRuntimePage() {
           <span className="panel-kicker">GESTIÓN</span>
           <h2>Configuración del servidor</h2>
           <p>El puerto, protocolo, redes, DNS, rutas y política de tráfico se configuran a continuación.</p>
-          <div className="server-runtime-note">
-            <span className="server-runtime-dot" aria-hidden="true" />
-            <span>Estado actualizado directamente desde el servicio OpenVPN.</span>
-          </div>
+
         </aside>
 
       </div>

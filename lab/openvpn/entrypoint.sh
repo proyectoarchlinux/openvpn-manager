@@ -44,7 +44,7 @@ export OPENVPN_LAB_PORT OPENVPN_LAB_PROTOCOL OPENVPN_LAB_NETWORK
 
 pki=/var/lib/openvpn/pki
 mkdir -p "$pki" "$pki/client-auth" /exports /tmp
-policy_file=/var/lib/openvpn/manager-policy.conf
+policy_file="/var/lib/openvpn/manager-policy.conf"
 if [ ! -e "$policy_file" ]; then
     printf '%s\n' '# Política inicial del laboratorio.' > "$policy_file"
 fi

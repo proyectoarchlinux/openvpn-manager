@@ -210,6 +210,7 @@ export default function AuditPage() {
           </>
         )}
       </section>
+      <footer className="page-footer"><span>OpenVPN Manager <b>v0.2.0</b></span><span><i />Registro local de administración</span></footer>
     </div>
   );
 }

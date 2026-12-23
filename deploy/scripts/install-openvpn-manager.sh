@@ -173,6 +173,9 @@ python3 -m venv "$APP_ROOT/backend/.venv"
 (cd "$APP_ROOT/frontend" && "$NODE_BIN/npm" ci --no-audit --no-fund && "$NODE_BIN/npm" run build)
 install -d -o root -g root -m 0755 /var/www/openvpn-manager
 cp -a "$APP_ROOT/frontend/dist/." /var/www/openvpn-manager/
+chown -R root:root /var/www/openvpn-manager
+find /var/www/openvpn-manager -type d -exec chmod 0755 {} +
+find /var/www/openvpn-manager -type f -exec chmod 0644 {} +
 
 printf '\n[3/5] Configurando servicio web y HTTPS inicial...\n'
 install -d -m 0755 /etc/ssl/certs /etc/ssl/private

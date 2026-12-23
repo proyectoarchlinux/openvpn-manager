@@ -59,3 +59,16 @@
 @media (max-width: 900px) { .master-connectivity-grid { grid-template-columns: 1fr; } }
 @media (max-width: 560px) { .master-connectivity-card { padding: 17px; } .master-connectivity-card .panel-heading { align-items: flex-start; } .master-state-list div { flex-direction: column; gap: 6px; } .master-state-list dd { max-width: none; text-align: left; } .master-actions { display: grid; } .master-button { width: 100%; } .master-pairing-modal { padding: 24px 18px 18px; } .master-modal-close { top: 16px; right: 16px; } .master-pairing-modal h2 { padding-right: 35px; font-size: 20px; } .master-modal-actions { flex-direction: column-reverse; } }
 
+.master-tls-tools { display: grid; gap: 12px; margin-top: 20px; padding: 16px; border: 1px solid #2b3a47; border-radius: 11px; background: #10191f; }
+.master-tls-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.master-tls-heading strong { color: #e4edf2; font-size: 13px; }
+.master-tls-heading span { color: #86d8c6; font-size: 11px; }
+.master-tls-tools p { margin: 0; color: #a0b0bd; font-size: 12px; line-height: 1.6; }
+.master-tls-tools textarea { width: 100%; resize: vertical; padding: 10px 12px; border: 1px solid #30404e; border-radius: 9px; background: #0c131a; color: #edf4f8; font: 12px/1.5 ui-monospace, Consolas, monospace; }
+.master-tls-tools .master-feedback { margin: 0; }
+
+.master-tls-tools{margin-top:22px;background:#101b22;border:1px solid #32515c}
+.master-tls-heading{padding-bottom:10px;border-bottom:1px solid #293c48}
+.master-tls-tools input[type=file]{padding:7px;border:1px dashed #34505c;border-radius:9px;color:#a6bbc9;background:#0c141b;font-size:11px}
+.master-tls-tools input[type=file]::file-selector-button{border:1px solid #347661;border-radius:7px;padding:8px 11px;margin-right:10px;color:#8de2cc;background:#16332b;font:inherit;cursor:pointer}
+.master-tls-tools input[type=file]:focus-visible{outline:2px solid #55cbb4;outline-offset:3px}

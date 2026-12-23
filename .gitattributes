@@ -1,0 +1,7 @@
+* text=auto
+*.sh text eol=lf
+deploy/scripts/* text eol=lf
+lab/openvpn/*.sh text eol=lf
+scripts/*.py text eol=lf
+*.png binary
+*.jpg binary
